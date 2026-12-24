@@ -18,8 +18,8 @@
 | Funkcja | Jak działa |
 | --- | --- |
 | **Źródła tekstów** | Plik lokalny, Spotify, LRCLIB, lrc.red i Netease. W **Ustawieniach → Tekst** włączasz je, wyłączasz i ustawiasz kolejność. Netease jest domyślnie wyłączone. |
-| **Karaoke** | Słowa podświetlają się w rytm utworu, jeśli źródło ma synchronizację co słowo (LRCLIB, lrc.red, Netease). |
-| **Tryby** | Auto, karaoke, zsynchronizowany i zwykły tekst. Wybrany tryb zostaje dla kolejnych utworów. |
+| **Karaoke** | Każde słowo zapala się od razu, w chwili, gdy trzeba je zaśpiewać. Potrzebuje źródła z synchronizacją co słowo (głównie LRCLIB i lrc.red, rzadko Netease). |
+| **Tryby** | Auto, karaoke, zsynchronizowany i zwykły tekst. Wybrany tryb zostaje dla kolejnych utworów. Karaoke i zsynchronizowany pokazują tylko teksty z taką synchronizacją, a gdy utwór jej nie ma, zobaczysz o tym informację. |
 | **Tłumaczenie** | Pod każdym wersem, gdy źródło je ma. Dziś ma je tylko Netease, po chińsku. |
 | **Zapis łaciński** | Koreański, japońska kana i chiński (pinyin). |
 | **Opóźnienie** | Osobno dla utworu i wspólne dla wszystkich. |
@@ -60,8 +60,8 @@ Odtwarzanie na komputerze wymaga Spotify Premium, tak jak w oryginale. Ten fork 
 | Feature | How it works |
 | --- | --- |
 | **Lyrics sources** | Local file, Spotify, LRCLIB, lrc.red and Netease. Turn them on or off and order them in **Settings → Lyrics**. Netease is off by default. |
-| **Karaoke** | Words light up with the song when the source times them (LRCLIB, lrc.red, Netease). |
-| **Modes** | Auto, karaoke, synced and plain text. The chosen mode stays for the next songs. |
+| **Karaoke** | Each word lights up at once, right when it is sung. Needs a source that times words (mostly LRCLIB and lrc.red, rarely Netease). |
+| **Modes** | Auto, karaoke, synced and plain text. The chosen mode stays for the next songs. Karaoke and synced show only lyrics timed that way, and say so when a song has none. |
 | **Translation** | Under each line when the source has one. Today only Netease does, in Chinese. |
 | **Romanization** | Korean, Japanese kana and Chinese (pinyin). |
 | **Delay** | For one song, and for all of them. |

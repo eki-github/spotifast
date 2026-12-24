@@ -17,7 +17,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::lyrics::Lyrics;
+use crate::lyrics::{Line, Lyrics};
 
 /// Where lyrics come from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -79,9 +79,9 @@ pub enum Mode {
     /// The first source with timed lyrics, else the first with any.
     #[default]
     Auto,
-    /// Prefers a source that times every word.
+    /// Only lyrics that time their words. Nothing else stands in for them.
     Karaoke,
-    /// Lights whole lines, even when the words are timed.
+    /// Only timed lyrics. Lights whole lines, even when the words are timed.
     Synced,
     /// Plain text that follows no line.
     Unsynced,
@@ -110,24 +110,51 @@ impl Mode {
         lyrics
     }
 
-    /// How well `lyrics` suit this mode, more being better.
-    fn suits(self, lyrics: &Lyrics) -> u8 {
-        let worded = lyrics.lines.iter().any(|line| !line.words.is_empty());
+    /// How `lyrics` fit this mode.
+    fn fit(self, lyrics: &Lyrics) -> Fit {
         match self {
             // An instrumental is a full answer: there is nothing to time.
-            _ if lyrics.instrumental => 2,
-            Self::Karaoke if worded => 2,
-            Self::Karaoke | Self::Auto | Self::Synced if lyrics.synced => {
-                if self == Self::Karaoke {
-                    1
-                } else {
-                    2
-                }
-            }
-            Self::Karaoke | Self::Auto | Self::Synced => 0,
-            Self::Unsynced => 2,
+            _ if lyrics.instrumental => Fit::Full,
+            Self::Unsynced => Fit::Full,
+            Self::Auto | Self::Synced if lyrics.synced => Fit::Full,
+            Self::Karaoke if times_words(lyrics) => Fit::Full,
+            // Auto alone makes do with less.
+            Self::Auto => Fit::Fair,
+            Self::Karaoke | Self::Synced => Fit::Other,
         }
     }
+}
+
+/// How lyrics fit a mode, the worst first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Fit {
+    /// Not timed the way the mode shows, so it shows none of them.
+    Other,
+    /// They will do if nobody has better.
+    Fair,
+    /// Nobody else needs to be asked.
+    Full,
+}
+
+/// Whether `lyrics` time their words, line after line. A file may time the
+/// words of a few lines only, or put one stamp before a whole line, which
+/// says no more than the line's own time does. Neither is karaoke.
+fn times_words(lyrics: &Lyrics) -> bool {
+    let stamps = |line: &Line| {
+        (0..line.words.len())
+            .filter(|index| !line.word(*index).is_empty())
+            .count()
+    };
+    let (mut worded, mut whole) = (0, 0);
+    for line in &lyrics.lines {
+        if stamps(line) > 1 {
+            worded += 1;
+        } else if line.text.split_whitespace().nth(1).is_some() {
+            // A line of a single word is timed by its own stamp already.
+            whole += 1;
+        }
+    }
+    worded > 0 && worded >= whole
 }
 
 /// Where the lines sit across the view.
@@ -308,26 +335,39 @@ impl Found {
     }
 }
 
+/// What the sources had between them, for the mode they were asked in.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Answer {
+    Found(Found),
+    /// Somebody has the words, but nobody times them the way the mode shows.
+    OtherTiming,
+    Nothing,
+}
+
 /// Picks among the answers of the sources asked so far, in their order.
 #[derive(Default)]
 pub struct Choice {
-    best: Option<(u8, Found)>,
+    best: Option<(Fit, Found)>,
 }
 
 impl Choice {
-    /// Takes the next source's answer. `true` when it suits `mode` fully,
-    /// so nobody else needs to be asked.
+    /// Takes the next source's answer. `true` when it fits `mode` fully, so
+    /// nobody else needs to be asked.
     pub fn offer(&mut self, mode: Mode, found: Found) -> bool {
-        let suits = mode.suits(&found.lyrics);
+        let fit = mode.fit(&found.lyrics);
         // Strictly better: between equals the earlier source wins.
-        if self.best.as_ref().is_none_or(|(held, _)| suits > *held) {
-            self.best = Some((suits, found));
+        if self.best.as_ref().is_none_or(|(held, _)| fit > *held) {
+            self.best = Some((fit, found));
         }
-        suits == 2
+        fit == Fit::Full
     }
 
-    pub fn into_found(self) -> Option<Found> {
-        self.best.map(|(_, found)| found)
+    pub fn into_answer(self) -> Answer {
+        match self.best {
+            Some((Fit::Other, _)) => Answer::OtherTiming,
+            Some((_, found)) => Answer::Found(found),
+            None => Answer::Nothing,
+        }
     }
 }
 
@@ -377,7 +417,7 @@ impl Extras {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::lyrics::{Line, Word, from_text};
+    use crate::lyrics::{Word, from_text};
 
     fn timed() -> Lyrics {
         from_text("[00:01.00] A test line\n[00:02.00] Another one").unwrap()
@@ -408,7 +448,8 @@ mod tests {
         from_text("A test line").unwrap()
     }
 
-    fn chosen(mode: Mode, answers: Vec<(Source, Lyrics)>) -> (Source, usize) {
+    /// Whose lyrics are shown, or why none are, and how many were asked.
+    fn chosen(mode: Mode, answers: Vec<(Source, Lyrics)>) -> (Result<Source, Answer>, usize) {
         let mut choice = Choice::default();
         let mut asked = 0;
         for (source, lyrics) in answers {
@@ -417,7 +458,11 @@ mod tests {
                 break;
             }
         }
-        (choice.into_found().unwrap().source, asked)
+        let shown = match choice.into_answer() {
+            Answer::Found(found) => Ok(found.source),
+            other => Err(other),
+        };
+        (shown, asked)
     }
 
     #[test]
@@ -427,28 +472,60 @@ mod tests {
             (Source::Lrclib, timed()),
             (Source::Lrcred, worded()),
         ];
-        assert_eq!(chosen(Mode::Auto, answers), (Source::Lrclib, 2));
+        assert_eq!(chosen(Mode::Auto, answers), (Ok(Source::Lrclib), 2));
+        assert_eq!(chosen(Mode::Auto, vec![]), (Err(Answer::Nothing), 0));
     }
 
     #[test]
-    fn plain_words_are_kept_when_nobody_times_them() {
+    fn auto_keeps_plain_words_when_nobody_times_them() {
         let answers = vec![(Source::Spotify, plain()), (Source::Lrclib, plain())];
-        assert_eq!(chosen(Mode::Auto, answers), (Source::Spotify, 2));
+        assert_eq!(chosen(Mode::Auto, answers), (Ok(Source::Spotify), 2));
     }
 
     #[test]
-    fn karaoke_looks_for_timed_words_and_settles_for_timed_lines() {
+    fn karaoke_and_synced_settle_for_nothing_else() {
         let all = vec![
+            (Source::Local, plain()),
             (Source::Spotify, timed()),
-            (Source::Lrclib, plain()),
             (Source::Lrcred, worded()),
         ];
-        assert_eq!(chosen(Mode::Karaoke, all.clone()), (Source::Lrcred, 3));
+        assert_eq!(chosen(Mode::Karaoke, all.clone()), (Ok(Source::Lrcred), 3));
         assert_eq!(
             chosen(Mode::Karaoke, all[..2].to_vec()),
-            (Source::Spotify, 2)
+            (Err(Answer::OtherTiming), 2),
+            "lines alone are not karaoke"
         );
-        assert_eq!(chosen(Mode::Unsynced, all), (Source::Spotify, 1));
+        assert_eq!(chosen(Mode::Synced, all.clone()), (Ok(Source::Spotify), 2));
+        assert_eq!(
+            chosen(Mode::Synced, all[..1].to_vec()),
+            (Err(Answer::OtherTiming), 1)
+        );
+        assert_eq!(chosen(Mode::Unsynced, all), (Ok(Source::Local), 1));
+        for mode in Mode::ALL {
+            assert_eq!(chosen(mode, vec![]), (Err(Answer::Nothing), 0));
+            let instrumental = Lyrics {
+                instrumental: true,
+                ..Lyrics::default()
+            };
+            let answers = vec![(Source::Lrclib, instrumental)];
+            assert_eq!(chosen(mode, answers), (Ok(Source::Lrclib), 1), "{mode:?}");
+        }
+    }
+
+    #[test]
+    fn a_few_stamps_do_not_make_karaoke() {
+        let karaoke = |text: &str| times_words(&from_text(text).unwrap());
+        assert!(karaoke("[00:01]<00:01>One <00:02>line\n[00:03]<00:03>Hey"));
+        assert!(!karaoke("[00:01]One line\n[00:03]Another line"));
+        // One stamp before the whole line, with or without one that ends it.
+        assert!(!karaoke(
+            "[00:01]<00:01>One line\n[00:03]<00:03>Another line"
+        ));
+        assert!(!karaoke("[00:01]<00:01>One line<00:02>"));
+        // One line in three, and two in three.
+        let (worded, whole) = ("[00:01]<00:01>One <00:02>line\n", "[00:03]Another line\n");
+        assert!(!karaoke(&format!("{worded}{whole}{whole}")));
+        assert!(karaoke(&format!("{worded}{worded}{whole}")));
     }
 
     #[test]

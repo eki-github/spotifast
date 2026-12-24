@@ -1100,6 +1100,9 @@ pub enum Command {
 }
 
 pub struct LyricsRequest {
+    /// Comes back with the answer: one to an earlier request was asked in
+    /// another mode, or of other sources.
+    pub id: u64,
     /// The track the answer is for, so a stale one is ignored.
     pub uri: String,
     pub query: crate::lyrics::Query,
@@ -1209,10 +1212,12 @@ pub enum Event {
         manual: bool,
         result: Result<Option<crate::updates::Release>, String>,
     },
-    /// Track lyrics, or `None` when unavailable.
+    /// What the lyrics sources had for a track.
     Lyrics {
+        /// The request's own.
+        id: u64,
         uri: String,
-        result: Result<Option<crate::lyrics_plus::Found>, String>,
+        result: Result<crate::lyrics_plus::Answer, String>,
         /// The listener loaded a lyrics file for this song.
         own_file: bool,
     },
@@ -5382,6 +5387,7 @@ impl Worker {
             let own_file = crate::lyrics_plus::local::exists(&places.own, &request.uri);
             let result = find_lyrics(http, engine, &places, &request).await;
             let _ = events.send(Event::Lyrics {
+                id: request.id,
                 uri: request.uri,
                 result,
                 own_file,
@@ -7212,19 +7218,16 @@ struct LyricsPlaces {
     cache: std::path::PathBuf,
 }
 
-/// Asks the request's sources in order until one suits its mode, and gives
+/// Asks the request's sources in order until one fits its mode, and gives
 /// the best answer there was.
 ///
 /// Spotify's lyrics need a signed-in session and fail quietly without one.
-/// A failure of LRCLIB, or of everybody who was asked, is an error, so an
-/// outage never reads as "no lyrics"; one of the smaller services failing
-/// while another answers is only logged.
 async fn find_lyrics(
     http: Result<reqwest::Client, String>,
     engine: Option<Arc<Engine>>,
     places: &LyricsPlaces,
     request: &LyricsRequest,
-) -> Result<Option<crate::lyrics_plus::Found>, String> {
+) -> Result<crate::lyrics_plus::Answer, String> {
     use crate::lyrics_plus::{Choice, Found, Source, cache, local, lrcred, netease};
     let mut choice = Choice::default();
     let mut failed: Option<(Source, String)> = None;
@@ -7264,13 +7267,16 @@ async fn find_lyrics(
                 .await
             }
         };
+        // No file says nothing about the song, and Spotify's silence may
+        // only mean that there is no session to ask it through.
+        answered |= answer.is_ok() && !matches!(source, Source::Local | Source::Spotify);
         match answer {
             Ok(Some(found)) => {
                 if choice.offer(request.mode, found) {
                     break;
                 }
             }
-            Ok(None) => answered |= !matches!(source, Source::Local | Source::Spotify),
+            Ok(None) => {}
             Err(error) => {
                 log::info!("no lyrics from {}: {error:#}", source.name());
                 if failed.is_none() || source == Source::Lrclib {
@@ -7279,10 +7285,28 @@ async fn find_lyrics(
             }
         }
     }
-    match (choice.into_found(), failed) {
-        (Some(found), _) => Ok(Some(found)),
-        (None, Some((source, error))) if source == Source::Lrclib || !answered => Err(error),
-        (None, _) => Ok(None),
+    settle_lyrics(choice.into_answer(), failed, answered)
+}
+
+/// What the answers amount to once one of the sources `failed`.
+///
+/// Without lyrics to show, a failure of LRCLIB, or of everybody who could
+/// have `answered`, is an error, so an outage never reads as "no lyrics" or
+/// "no karaoke". One of the smaller services failing while another answers
+/// is only logged.
+fn settle_lyrics(
+    answer: crate::lyrics_plus::Answer,
+    failed: Option<(crate::lyrics_plus::Source, String)>,
+    answered: bool,
+) -> Result<crate::lyrics_plus::Answer, String> {
+    use crate::lyrics_plus::{Answer, Source};
+    match (answer, failed) {
+        (Answer::OtherTiming | Answer::Nothing, Some((source, error)))
+            if source == Source::Lrclib || !answered =>
+        {
+            Err(error)
+        }
+        (answer, _) => Ok(answer),
     }
 }
 
@@ -11165,7 +11189,7 @@ mod tests {
 
     #[tokio::test]
     async fn lyrics_sources_are_asked_in_the_chosen_order() {
-        use crate::lyrics_plus::{LyricsPlusSettings, Mode, Source};
+        use crate::lyrics_plus::{Answer, LyricsPlusSettings, Mode, Source};
         let root = std::env::temp_dir().join(format!("spotifast-sources-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let places = LyricsPlaces {
@@ -11181,6 +11205,7 @@ mod tests {
         crate::lyrics::store(&places.cache.join("spotify-v2-test.json"), &timed);
         let ask = |sources: Vec<Source>, mode| {
             let request = LyricsRequest {
+                id: 1,
                 uri: uri.into(),
                 query: crate::lyrics::Query {
                     artist: "Artist".into(),
@@ -11196,8 +11221,9 @@ mod tests {
             async move { find_lyrics(Err("no network".into()), None, places, &request).await }
         };
         let own_first = LyricsPlusSettings::default().order();
-        let source = |found: Result<Option<crate::lyrics_plus::Found>, String>| {
-            found.unwrap().map(|found| found.source)
+        let source = |answer: Result<Answer, String>| match answer.unwrap() {
+            Answer::Found(found) => Some(found.source),
+            Answer::OtherTiming | Answer::Nothing => None,
         };
         assert_eq!(
             source(ask(own_first.clone(), Mode::Auto).await),
@@ -11212,8 +11238,46 @@ mod tests {
         assert_eq!(source(only(Source::Local).await), Some(Source::Local));
         assert!(only(Source::Lrcred).await.is_err(), "nobody answered");
         assert!(only(Source::Lrclib).await.is_err());
-        assert_eq!(source(ask(Vec::new(), Mode::Auto).await), None);
+        assert_eq!(ask(Vec::new(), Mode::Auto).await, Ok(Answer::Nothing));
+
+        // Karaoke shows neither the plain file nor Spotify's timed lines.
+        let here = vec![Source::Local, Source::Spotify];
+        assert_eq!(
+            ask(here.clone(), Mode::Karaoke).await,
+            Ok(Answer::OtherTiming)
+        );
+        assert_eq!(source(ask(here, Mode::Synced).await), Some(Source::Spotify));
+        assert_eq!(
+            ask(vec![Source::Local], Mode::Synced).await,
+            Ok(Answer::OtherTiming)
+        );
+        // The ones that could have karaoke were out of reach.
+        let all = LyricsPlusSettings::default().order();
+        assert!(ask(all, Mode::Karaoke).await.is_err());
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn an_outage_never_reads_as_no_karaoke() {
+        use crate::lyrics_plus::{Answer, Found, Source};
+        let failed = |source| Some((source, "down".to_owned()));
+        for nothing in [Answer::OtherTiming, Answer::Nothing] {
+            let settled = |failed, answered| settle_lyrics(nothing.clone(), failed, answered);
+            assert_eq!(settled(None, false), Ok(nothing.clone()));
+            assert_eq!(settled(None, true), Ok(nothing.clone()));
+            assert!(settled(failed(Source::Lrclib), true).is_err());
+            assert!(settled(failed(Source::Lrcred), false).is_err());
+            // LRCLIB answered, so a smaller service may be down for good.
+            assert_eq!(settled(failed(Source::Lrcred), true), Ok(nothing.clone()));
+        }
+        let found = Answer::Found(Found::new(
+            Source::Spotify,
+            crate::lyrics::from_text("A test line").unwrap(),
+        ));
+        assert_eq!(
+            settle_lyrics(found.clone(), failed(Source::Lrclib), false),
+            Ok(found)
+        );
     }
 
     /// Old "none"s stop counting, old finds keep working, and a new "none"

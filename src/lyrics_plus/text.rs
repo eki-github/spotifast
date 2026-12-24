@@ -29,8 +29,8 @@ macro_rules! texts {
 texts! {
     Options: "Lyrics options", "Opcje tekstu";
     Sources: "Sources", "Źródła";
-    SourcesDetail: "Asked from top to bottom. The first one with timed lyrics is shown.",
-        "Sprawdzane od góry do dołu. Pokazywane jest pierwsze z tekstem zsynchronizowanym.";
+    SourcesDetail: "Asked from top to bottom, until one has lyrics for the chosen mode.",
+        "Sprawdzane od góry do dołu, aż któreś ma tekst dla wybranego trybu.";
     LocalFile: "Local file", "Plik lokalny";
     LocalDetail: "A file you load for the song, or the words in a local track.",
         "Plik wczytany dla utworu albo tekst zapisany w lokalnym utworze.";
@@ -45,8 +45,11 @@ texts! {
     MoveUp: "Move up", "Przesuń wyżej";
     MoveDown: "Move down", "Przesuń niżej";
     Mode: "Mode", "Tryb";
-    ModeDetail: "Auto takes what the source has. Another mode stays on for every song.",
-        "Auto pokazuje to, co ma źródło. Inny tryb zostaje włączony dla każdego utworu.";
+    ModeDetail: "Auto shows what the source has. Karaoke and Synced show only lyrics timed that way.",
+        "Auto pokazuje to, co ma źródło. Karaoke i Zsynchronizowany pokazują tylko teksty z taką synchronizacją.";
+    NoKaraoke: "No karaoke for this song", "Brak karaoke dla tego utworu";
+    NotSynced: "No synced lyrics for this song", "Brak zsynchronizowanego tekstu dla tego utworu";
+    OtherTiming: "Switch to Auto mode to see its lyrics.", "Przełącz na tryb Auto, żeby zobaczyć tekst.";
     ModeAuto: "Auto", "Auto";
     ModeKaraoke: "Karaoke", "Karaoke";
     ModeSynced: "Synced", "Zsynchronizowany";

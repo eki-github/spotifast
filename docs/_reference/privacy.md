@@ -64,11 +64,11 @@ Spotifast connects only to the services below.
   cached lyrics, but never caches an outage as a missing transcription.
 - **lrc.red and Netease.** Lyrics Plus asks the sources turned on in
   **Settings > Lyrics**, in their order, and stops at the first that has
-  timed lyrics. [lrc.red](https://lrc.red) gets the song's title and artist,
-  then its recording code. Netease (`music.163.com`, in China) gets the
-  title and artist, then its own number for the song. It is off until you
-  turn it on. Nothing identifying you is included, but like any website both
-  see your IP address.
+  lyrics for the chosen mode. [lrc.red](https://lrc.red) gets the song's title
+  and artist, then its recording code. Netease (`music.163.com`, in China)
+  gets the title and artist, then its own number for the song. It is off until
+  you turn it on. Nothing identifying you is included, but like any website
+  both see your IP address.
 - **GitHub.** This fork does not check for updates. The first opening of
   MilkDrop fetches files from GitHub. No Spotify data is sent.
 - **Your local network.** Spotifast looks for Spotify Connect speakers over

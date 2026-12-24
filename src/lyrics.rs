@@ -80,6 +80,16 @@ impl Line {
             .get(index + 1)
             .map_or(self.text.len(), |word| word.start)
     }
+
+    /// The word at `index`, without the spaces around it. Empty for a stamp
+    /// with nothing after it, which only ends the word before.
+    pub fn word(&self, index: usize) -> &str {
+        self.words
+            .get(index)
+            .and_then(|word| self.text.get(word.start..self.word_end(index)))
+            .unwrap_or_default()
+            .trim()
+    }
 }
 
 impl Lyrics {

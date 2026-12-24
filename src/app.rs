@@ -1056,6 +1056,11 @@ pub struct App {
     pub lyrics_extras: crate::lyrics_plus::Extras,
     /// The listener loaded a lyrics file for the song above.
     pub lyrics_own_file: bool,
+    /// Why there are none above: somebody has the words, but nobody times
+    /// them the way the chosen mode shows.
+    pub lyrics_other_timing: bool,
+    /// The latest lyrics request, the only one whose answer counts.
+    lyrics_request: u64,
     /// Whether the panel follows the current line. Manual scrolling disables
     /// it until Follow is used or the track changes.
     pub lyrics_following: bool,
@@ -1883,6 +1888,8 @@ impl App {
             lyrics: Loadable::NotLoaded,
             lyrics_extras: Default::default(),
             lyrics_own_file: false,
+            lyrics_other_timing: false,
+            lyrics_request: 0,
             lyrics_following: true,
             lyrics_line_shown: None,
             show_devices: false,
@@ -3815,18 +3822,23 @@ impl App {
                     Err(error) => log::warn!("rootlist unavailable: {error}"),
                 },
                 Event::Lyrics {
+                    id,
                     uri,
                     result,
                     own_file,
                 } => {
-                    if self.lyrics_uri.as_deref() == Some(uri.as_str()) {
+                    if self.lyrics_request == id && self.lyrics_uri.as_deref() == Some(uri.as_str())
+                    {
+                        use crate::lyrics_plus::{Answer, Extras};
                         self.lyrics_own_file = own_file;
+                        self.lyrics_other_timing = matches!(result, Ok(Answer::OtherTiming));
                         self.lyrics_extras = match &result {
-                            Ok(Some(found)) => crate::lyrics_plus::Extras::of(found),
+                            Ok(Answer::Found(found)) => Extras::of(found),
                             _ => Default::default(),
                         };
                         self.lyrics = match result {
-                            Ok(found) => Loadable::Loaded(found.map(|found| found.lyrics)),
+                            Ok(Answer::Found(found)) => Loadable::Loaded(Some(found.lyrics)),
+                            Ok(Answer::OtherTiming | Answer::Nothing) => Loadable::Loaded(None),
                             Err(error) => self.lyrics_failed(error, Instant::now()),
                         };
                     }
@@ -5473,6 +5485,8 @@ impl App {
     /// Forgets the lyrics on show and asks again, for a view that is open.
     fn refresh_lyrics(&mut self) {
         self.lyrics = Loadable::NotLoaded;
+        // An answer still on its way is to the question as it was.
+        self.lyrics_request += 1;
         self.lyrics_retries = 0;
         self.lyrics_retry_at = None;
         if self.show_lyrics_panel || self.lyrics_fullscreen.is_some() {
@@ -5500,6 +5514,8 @@ impl App {
         self.lyrics_line_shown = None;
         self.lyrics_extras = Default::default();
         self.lyrics_own_file = false;
+        self.lyrics_other_timing = false;
+        self.lyrics_request += 1;
         if now.is_episode || self.offline {
             self.lyrics = Loadable::Loaded(None);
             return;
@@ -5507,6 +5523,7 @@ impl App {
         self.lyrics = Loadable::Loading;
         let local_file = self.local_file(&now.uri).map(std::path::Path::to_path_buf);
         self.backend.send(Command::Lyrics(Box::new(LyricsRequest {
+            id: self.lyrics_request,
             uri: now.uri,
             query: crate::lyrics::Query {
                 artist: now
@@ -22269,6 +22286,62 @@ mod tests {
         app.backend.shutdown();
     }
 
+    /// Only the latest request's answer counts. One asked before the mode
+    /// changed would show timed lines where karaoke was chosen.
+    #[test]
+    fn a_change_of_mode_forgets_the_answer_on_its_way() {
+        use crate::lyrics_plus::{Answer, Extras, Found, Mode, Source};
+        const URI: &str = "spotify:track:a";
+        let mut app = headless_app();
+        app.backend.set_offline(true);
+        let ctx = egui::Context::default();
+        app.local.track = Some(crate::player::LocalTrack {
+            uri: URI.into(),
+            ..Default::default()
+        });
+        app.local.playback = Playback::Playing;
+        app.show_lyrics_panel = true;
+        app.request_lyrics();
+        let answer = |id, result| {
+            vec![Event::Lyrics {
+                id,
+                uri: URI.into(),
+                result,
+                own_file: false,
+            }]
+        };
+        let timed = || {
+            let lyrics = crate::lyrics::from_text("[00:01.00] A test line").unwrap();
+            Ok(Answer::Found(Found::new(Source::Spotify, lyrics)))
+        };
+
+        let in_auto = app.lyrics_request;
+        app.settings.lyrics_plus.mode = Mode::Karaoke;
+        app.apply(Action::RefreshLyrics, &ctx);
+        app.handle_backend_events(answer(in_auto, timed()));
+        assert!(matches!(app.lyrics, Loadable::Loading), "asked in Auto");
+        app.handle_backend_events(answer(app.lyrics_request, Ok(Answer::OtherTiming)));
+        assert!(matches!(app.lyrics, Loadable::Loaded(None)));
+        assert!(app.lyrics_other_timing);
+        assert_eq!(app.lyrics_extras, Extras::default());
+
+        app.settings.lyrics_plus.mode = Mode::Auto;
+        app.apply(Action::RefreshLyrics, &ctx);
+        assert!(!app.lyrics_other_timing, "a new question");
+        app.handle_backend_events(answer(app.lyrics_request, timed()));
+        assert!(matches!(&app.lyrics, Loadable::Loaded(Some(found)) if found.synced));
+        assert_eq!(app.lyrics_extras.source, Some(Source::Spotify));
+
+        // With no view open nothing is asked, and the old answer still goes.
+        app.apply(Action::RefreshLyrics, &ctx);
+        let late = app.lyrics_request;
+        app.show_lyrics_panel = false;
+        app.apply(Action::RefreshLyrics, &ctx);
+        app.handle_backend_events(answer(late, timed()));
+        assert!(matches!(app.lyrics, Loadable::NotLoaded));
+        app.backend.shutdown();
+    }
+
     #[test]
     fn track_change_requests_lyrics_with_fullscreen_queue_open() {
         let mut app = headless_app();
@@ -37476,12 +37549,13 @@ mod tests {
         }
     }
 
-    /// Lyrics that time their words draw at the filling rate only while a
-    /// word fills in front of the reader: not while paused, minimised,
-    /// closed, scrolled away, before a line's first word or after its last.
+    /// Lyrics that time their words draw once for each word in front of the
+    /// reader, right when it lights up, and never in between: not while it is
+    /// sung, and not while paused, minimised, closed or scrolled away.
     #[test]
-    fn word_timed_lyrics_repaint_fast_only_while_a_word_fills() {
-        let filling = Duration::from_millis(33);
+    fn word_timed_lyrics_repaint_once_a_word() {
+        // How often the player bar draws the song's progress, lyrics or not.
+        let idle = Duration::from_millis(250);
         let mut lines = crate::lyrics::parse_lrc(
             "[00:05]Before\n[00:10]<00:11>one <00:12>two <00:13>\n[00:20]Whole line",
         );
@@ -37556,47 +37630,47 @@ mod tests {
                 app.lyrics_line_shown = None;
             };
             show(&mut app, true);
-            let fast = settled(&mut app, Playback::Playing, 11_500, false);
-            assert_eq!(fast, filling, "a word is filling (fullscreen={fullscreen})");
+            // Whether the system asks for less motion makes no difference.
+            for less_motion in [false, true] {
+                app.motion.pin(less_motion);
+                for (what, position_ms, wait) in [
+                    ("before the first word", 10_500, idle),
+                    ("the first word is next", 10_900, Duration::from_millis(101)),
+                    ("while a word is sung", 11_500, idle),
+                    (
+                        "the second word is next",
+                        11_900,
+                        Duration::from_millis(101),
+                    ),
+                ] {
+                    let delay = settled(&mut app, Playback::Playing, position_ms, false);
+                    assert_eq!(delay, wait, "{what} (fullscreen={fullscreen})");
+                }
+            }
+            app.motion.pin(false);
             for (what, playback, position_ms, minimized) in [
-                ("paused", Playback::Paused, 11_500, false),
-                ("minimised", Playback::Playing, 11_500, true),
-                ("before the first word", Playback::Playing, 10_200, false),
+                ("paused", Playback::Paused, 11_900, false),
+                ("minimised", Playback::Playing, 11_900, true),
+                ("the line's last stamp", Playback::Playing, 12_900, false),
                 ("once the line is sung", Playback::Playing, 13_500, false),
                 ("a line without words", Playback::Playing, 21_000, false),
             ] {
                 let delay = settled(&mut app, playback, position_ms, minimized);
-                assert!(
-                    delay > filling * 3,
-                    "{what} (fullscreen={fullscreen}): {delay:?}"
-                );
+                assert!(delay >= idle, "{what} (fullscreen={fullscreen}): {delay:?}");
             }
 
             // Reading on at the end of the song, the sung line out of view.
             settled(&mut app, Playback::Playing, 130_000, false);
             app.lyrics_following = false;
-            let delay = settled(&mut app, Playback::Playing, 11_500, false);
+            let delay = settled(&mut app, Playback::Playing, 11_900, false);
             assert!(
-                delay > filling * 3,
+                delay >= idle,
                 "scrolled away (fullscreen={fullscreen}): {delay:?}"
             );
 
-            // With less motion asked for, a word lights up whole instead.
-            show(&mut app, true);
-            app.motion.pin(true);
-            let delay = settled(&mut app, Playback::Playing, 11_500, false);
-            assert!(
-                delay > filling * 3,
-                "less motion (fullscreen={fullscreen}): {delay:?}"
-            );
-            app.motion.pin(false);
-
             show(&mut app, false);
-            let delay = settled(&mut app, Playback::Playing, 11_500, false);
-            assert!(
-                delay > filling * 3,
-                "closed (fullscreen={fullscreen}): {delay:?}"
-            );
+            let delay = settled(&mut app, Playback::Playing, 11_900, false);
+            assert!(delay >= idle, "closed (fullscreen={fullscreen}): {delay:?}");
             app.backend.shutdown();
         }
     }

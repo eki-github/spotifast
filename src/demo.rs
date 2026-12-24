@@ -2056,6 +2056,15 @@ pub fn apply_flags(app: &mut App, page: Option<&str>, show: Option<&str>) {
                     app.actions.push(Action::SetLyricsFullscreen(true));
                 }
             }
+            // Karaoke for a song whose words nobody times.
+            "lyrics-no-karaoke" | "lyrics-no-karaoke-view" => {
+                app.lyrics_uri = app.now_playing().map(|now| now.uri);
+                app.lyrics = Loadable::Loaded(None);
+                app.lyrics_other_timing = true;
+                app.settings.lyrics_plus.mode = crate::lyrics_plus::Mode::Karaoke;
+                app.show_lyrics_panel = true;
+                app.lyrics_fullscreen = (surface != "lyrics-no-karaoke").then_some(false);
+            }
             // Lyrics Plus: a reading and a translation under each line, in
             // the panel or drawn full screen in the window as it is.
             "lyrics-plus" | "lyrics-plus-view" | "lyrics-plus-center" => {
@@ -3293,6 +3302,120 @@ mod tests {
                 vec![accessible_action(close, AccessibleAction::Click, None)],
             );
             assert!(!app.show_queue_panel);
+            app.backend.shutdown();
+        }
+    }
+
+    /// Every place that says there are no words names the mode when the mode
+    /// is why, in the panel and in both full screen layouts.
+    #[test]
+    fn a_mode_without_lyrics_says_so() {
+        use crate::i18n::{Locale, gettext};
+        use crate::lyrics_plus::Mode;
+        use crate::lyrics_plus::text::{Text, text};
+        for locale in [Locale::English, Locale::Polish] {
+            for (fullscreen, width) in [(false, 1280.0), (true, 1280.0), (true, 800.0)] {
+                let (ctx, mut app) = accessible_app("lyrics-mode-empty");
+                app.locale = locale;
+                app.show_lyrics_panel = true;
+                app.lyrics_uri = app.now_playing().map(|now| now.uri);
+                app.lyrics_fullscreen = fullscreen.then_some(false);
+                app.lyrics = Loadable::Loaded(None);
+                let none = gettext(locale, "No lyrics").into_owned();
+                for (mode, other_timing, title) in [
+                    (Mode::Karaoke, true, text(locale, Text::NoKaraoke).into()),
+                    (Mode::Synced, true, text(locale, Text::NotSynced).into()),
+                    (Mode::Karaoke, false, none.clone()),
+                    (Mode::Auto, false, none.clone()),
+                ] {
+                    app.settings.lyrics_plus.mode = mode;
+                    app.lyrics_other_timing = other_timing;
+                    let view = |app: &mut App, ui: &mut egui::Ui| app.frame_ui(ui);
+                    let size = egui::vec2(width, 900.0);
+                    view_frame_sized(&ctx, &mut app, vec![], view, size);
+                    let painted = view_frame_sized(&ctx, &mut app, vec![], view, size);
+                    let shown = |wanted: &str| painted.iter().any(|(text, _)| text == wanted);
+                    let what = format!("{locale:?} {mode:?} {fullscreen} {width}");
+                    assert!(shown(&title), "{what}: {title} among {painted:?}");
+                    assert_eq!(
+                        shown(text(locale, Text::OtherTiming)),
+                        other_timing,
+                        "{what}"
+                    );
+                    assert_eq!(shown(&none), !other_timing, "{what}");
+                }
+                app.backend.shutdown();
+            }
+        }
+    }
+
+    /// The first word of a line is bright in the very frame that reaches it,
+    /// in the panel and in full screen, though the line only just began.
+    #[test]
+    fn a_karaoke_line_is_bright_from_its_first_frame() {
+        for fullscreen in [false, true] {
+            let (ctx, mut app) = accessible_app(&format!("karaoke-first-frame-{fullscreen}"));
+            app.show_lyrics_panel = true;
+            app.lyrics_fullscreen = fullscreen.then_some(false);
+            app.lyrics_uri = app.now_playing().map(|now| now.uri);
+            app.lyrics = Loadable::Loaded(Some(crate::lyrics::Lyrics {
+                lines: crate::lyrics::parse_lrc(
+                    "[01:00]<01:00>The <01:01>line <01:02>before\n[01:10]<01:10>First <01:11>then <01:12>last",
+                ),
+                synced: true,
+                instrumental: false,
+            }));
+            let accent = app.palette.accent;
+            let mut colours = |time: f64, position_ms: u32| -> [egui::Color32; 3] {
+                let remote = app.remote.as_mut().unwrap();
+                remote.state.is_playing = false;
+                remote.state.progress_ms = Some(position_ms);
+                let mut output = ctx.run_ui(
+                    egui::RawInput {
+                        time: Some(time),
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(1280.0, 800.0),
+                        )),
+                        ..Default::default()
+                    },
+                    |ui| app.frame_ui(ui),
+                );
+                output.textures_delta.clear();
+                output
+                    .shapes
+                    .iter()
+                    .find_map(|shape| match &shape.shape {
+                        egui::Shape::Text(text) if text.galley.job.text == "First then last" => {
+                            // The layout merges words of one colour, so
+                            // ask for each by where it starts.
+                            let sections = &text.galley.job.sections;
+                            let colour = |start: usize| {
+                                let section = sections.iter().find(|section| {
+                                    (section.byte_range.start.0..section.byte_range.end.0)
+                                        .contains(&start)
+                                });
+                                section.expect("the word is laid out").format.color
+                            };
+                            Some([0, 6, 11].map(colour))
+                        }
+                        _ => None,
+                    })
+                    .expect("the line is drawn")
+            };
+            for frame in 0..40 {
+                colours(f64::from(frame) / 30.0, 65_000);
+            }
+            let quiet = colours(1.4, 69_999);
+            assert!(quiet.iter().all(|it| *it == quiet[0] && *it != accent));
+            // A hundredth of a second later the song is in the next line.
+            assert_eq!(
+                colours(1.41, 70_000),
+                [accent, quiet[0], quiet[0]],
+                "fullscreen {fullscreen}"
+            );
+            assert_eq!(colours(1.42, 70_999), [accent, quiet[0], quiet[0]]);
+            assert_eq!(colours(1.43, 71_000), [accent, accent, quiet[0]]);
             app.backend.shutdown();
         }
     }
