@@ -455,6 +455,8 @@ pub struct Settings {
     /// MilkDrop rather than the cover's art behind full screen lyrics.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub lyrics_milkdrop: bool,
+    /// Where lyrics come from and how they are shown.
+    pub lyrics_plus: crate::lyrics_plus::LyricsPlusSettings,
     /// The MilkDrop window's size in logical points, when not full-screen.
     pub milkdrop_size: [f32; 2],
     /// Which proxy to use. Older files without this field stay on `system`.
@@ -587,6 +589,7 @@ impl Default for Settings {
             milkdrop_fullscreen: false,
             milkdrop_panel_height: 232,
             lyrics_milkdrop: false,
+            lyrics_plus: Default::default(),
             milkdrop_size: crate::milkdrop::DEFAULT_SIZE,
             proxy_mode: ProxyMode::System,
             proxy: String::new(),
@@ -704,6 +707,7 @@ impl Settings {
                 });
                 settings.migrate_proxy(text);
                 settings.forget_unusable_screen_rate();
+                settings.lyrics_plus.repair();
                 settings.proxy_password_legacy = !settings.proxy_password.is_empty();
                 settings
             }

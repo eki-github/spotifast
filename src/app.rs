@@ -1052,6 +1052,10 @@ pub struct App {
     lyrics_retry_at: Option<Instant>,
     /// `Loaded(None)` when no lyrics are available.
     pub lyrics: Loadable<Option<crate::lyrics::Lyrics>>,
+    /// Where the lyrics above came from, and their translation and reading.
+    pub lyrics_extras: crate::lyrics_plus::Extras,
+    /// The listener loaded a lyrics file for the song above.
+    pub lyrics_own_file: bool,
     /// Whether the panel follows the current line. Manual scrolling disables
     /// it until Follow is used or the track changes.
     pub lyrics_following: bool,
@@ -1877,6 +1881,8 @@ impl App {
             lyrics_retries: 0,
             lyrics_retry_at: None,
             lyrics: Loadable::NotLoaded,
+            lyrics_extras: Default::default(),
+            lyrics_own_file: false,
             lyrics_following: true,
             lyrics_line_shown: None,
             show_devices: false,
@@ -3808,14 +3814,36 @@ impl App {
                     }
                     Err(error) => log::warn!("rootlist unavailable: {error}"),
                 },
-                Event::Lyrics { uri, result } => {
+                Event::Lyrics {
+                    uri,
+                    result,
+                    own_file,
+                } => {
                     if self.lyrics_uri.as_deref() == Some(uri.as_str()) {
+                        self.lyrics_own_file = own_file;
+                        self.lyrics_extras = match &result {
+                            Ok(Some(found)) => crate::lyrics_plus::Extras::of(found),
+                            _ => Default::default(),
+                        };
                         self.lyrics = match result {
-                            Ok(found) => Loadable::Loaded(found),
+                            Ok(found) => Loadable::Loaded(found.map(|found| found.lyrics)),
                             Err(error) => self.lyrics_failed(error, Instant::now()),
                         };
                     }
                 }
+                Event::LyricsFile { uri, result } => match result {
+                    Ok(()) => {
+                        if self.lyrics_uri.as_deref() == Some(uri.as_str()) {
+                            self.refresh_lyrics();
+                        }
+                    }
+                    Err(error) => {
+                        use crate::lyrics_plus::text::{Text, text};
+                        let message =
+                            text(self.locale, Text::FileFailed).replace("{error}", &error);
+                        self.toast(message);
+                    }
+                },
                 Event::PlaylistCache {
                     account_id,
                     id,
@@ -5442,6 +5470,16 @@ impl App {
         self.request_lyrics();
     }
 
+    /// Forgets the lyrics on show and asks again, for a view that is open.
+    fn refresh_lyrics(&mut self) {
+        self.lyrics = Loadable::NotLoaded;
+        self.lyrics_retries = 0;
+        self.lyrics_retry_at = None;
+        if self.show_lyrics_panel || self.lyrics_fullscreen.is_some() {
+            self.request_lyrics();
+        }
+    }
+
     /// Asks for the playing track's lyrics unless they are here or on the
     /// way. Podcasts have no lyrics to ask for.
     pub fn request_lyrics(&mut self) {
@@ -5460,6 +5498,8 @@ impl App {
         self.lyrics_uri = Some(now.uri.clone());
         self.lyrics_following = true;
         self.lyrics_line_shown = None;
+        self.lyrics_extras = Default::default();
+        self.lyrics_own_file = false;
         if now.is_episode || self.offline {
             self.lyrics = Loadable::Loaded(None);
             return;
@@ -5479,6 +5519,8 @@ impl App {
                 duration_ms: now.duration_ms,
             },
             local_file,
+            sources: self.settings.lyrics_plus.order(),
+            mode: self.settings.lyrics_plus.mode,
         })));
     }
 
@@ -6790,10 +6832,9 @@ impl App {
                 MenuCommand::VolumeDown => (Action::VolumeBy(-5), false),
                 MenuCommand::ToggleMute => (Action::ToggleMute, false),
                 MenuCommand::CheckForUpdates => (Action::CheckForUpdates, false),
-                MenuCommand::OpenRepo => (
-                    Action::OpenUrl("https://github.com/crmne/spotifast".into()),
-                    false,
-                ),
+                MenuCommand::OpenRepo => {
+                    (Action::OpenUrl(env!("CARGO_PKG_REPOSITORY").into()), false)
+                }
                 MenuCommand::Home => (Action::Open(Page::Home), true),
                 MenuCommand::Search => (Action::FocusSearch, true),
                 MenuCommand::LikedSongs => (Action::Open(Page::LikedSongs), true),
@@ -16834,6 +16875,19 @@ impl App {
                 self.lyrics_line_shown = None;
             }
             Action::PauseLyricsFollow => self.lyrics_following = false,
+            Action::RefreshLyrics => self.refresh_lyrics(),
+            Action::LoadLyricsFile => {
+                if let Some(now) = self.now_playing() {
+                    use crate::lyrics_plus::text::{Text, text};
+                    let title = text(self.locale, Text::LoadFile);
+                    self.backend.choose_lyrics_file(now.uri, title);
+                }
+            }
+            Action::ForgetLyricsFile => {
+                if let Some(now) = self.now_playing() {
+                    self.backend.send(Command::ForgetLyricsFile(now.uri));
+                }
+            }
             Action::RetryLyrics => {
                 self.lyrics_retries = 0;
                 self.request_lyrics();
@@ -17628,6 +17682,13 @@ impl App {
     }
 
     fn check_for_updates(&mut self, manual: bool) {
+        if !crate::updates::ENABLED {
+            if manual {
+                let releases = crate::updates::RELEASES_URL.to_owned();
+                self.actions.push(Action::OpenUrl(releases));
+            }
+            return;
+        }
         if self.update_checking
             || (self.offline && self.update_source.is_github())
             || !matches!(

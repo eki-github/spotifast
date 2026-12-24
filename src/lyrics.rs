@@ -18,10 +18,10 @@ use sha1::{Digest, Sha1};
 
 const API: &str = "https://lrclib.net/api";
 /// Lyrics do not change; a cached answer is good for this long.
-const CACHE_LIFETIME: Duration = Duration::from_secs(30 * 24 * 60 * 60);
+pub(crate) const CACHE_LIFETIME: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 /// A cached "none" is good for this long. Spotify's may be wrong and costs a
 /// look at LRCLIB every time; LRCLIB's changes as people upload new songs.
-const NONE_LIFETIME: Duration = Duration::from_secs(7 * 24 * 60 * 60);
+pub(crate) const NONE_LIFETIME: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 /// A candidate this far from the playing track's length is another
 /// recording, however well the names match.
 const MAX_DRIFT_SECS: f64 = 30.0;
@@ -146,7 +146,7 @@ pub fn cached(path: &Path) -> Option<Option<Lyrics>> {
 }
 
 /// Whether the file at `path` was written over `age` ago.
-fn older_than(path: &Path, age: Duration) -> bool {
+pub(crate) fn older_than(path: &Path, age: Duration) -> bool {
     std::fs::metadata(path)
         .and_then(|metadata| metadata.modified())
         .ok()
@@ -353,6 +353,8 @@ struct Record {
     instrumental: bool,
     synced_lyrics: Option<String>,
     plain_lyrics: Option<String>,
+    /// The same words as a Lyricsfile, which can time each of them.
+    lyricsfile: Option<String>,
 }
 
 impl Record {
@@ -374,6 +376,13 @@ impl Record {
                 instrumental: true,
                 ..Lyrics::default()
             });
+        }
+        if let Some(file) = &self.lyricsfile {
+            match crate::lyrics_plus::lyricsfile::parse(file) {
+                Ok(Some(found)) if found.synced => return Some(found),
+                Ok(_) => {}
+                Err(error) => log::debug!("LRCLIB's Lyricsfile is unreadable: {error:#}"),
+            }
         }
         if let Some(synced) = self.synced() {
             let lines = parse_lrc(synced);
@@ -663,7 +672,13 @@ fn fold(c: char) -> char {
     }
 }
 
-fn loose_match(left: &str, right: &str) -> bool {
+/// Whether two names are one, spelled with other accents or punctuation.
+pub(crate) fn same_name(left: &str, right: &str) -> bool {
+    let left = normalize(left);
+    !left.is_empty() && left == normalize(right)
+}
+
+pub(crate) fn loose_match(left: &str, right: &str) -> bool {
     let a = normalize(left);
     let b = normalize(right);
     if a.is_empty() || b.is_empty() {
@@ -841,7 +856,7 @@ fn stamp(text: &str, open: char, close: char) -> Option<(u32, usize)> {
 
 /// The shape of a cached answer. One written by another shape is read again,
 /// so a cache never serves lyrics the parser no longer makes.
-const CACHE_VERSION: u32 = 2;
+const CACHE_VERSION: u32 = 3;
 
 #[derive(Serialize, Deserialize)]
 struct Cached {
@@ -850,7 +865,7 @@ struct Cached {
     found: Option<Lyrics>,
 }
 
-fn cache_key(query: &Query) -> String {
+pub(crate) fn cache_key(query: &Query) -> String {
     let digest = Sha1::digest(
         format!(
             "{}|{}|{}|{}",
@@ -1198,6 +1213,7 @@ mod tests {
             instrumental: false,
             synced_lyrics: synced.then(|| "[00:01.00] a".to_string()),
             plain_lyrics: Some("a".to_string()),
+            lyricsfile: None,
         }
     }
 

@@ -1583,6 +1583,12 @@ pub enum Action {
     FollowLyrics,
     PauseLyricsFollow,
     RetryLyrics,
+    /// Ask again for the playing song, after a change of sources or mode.
+    RefreshLyrics,
+    /// Pick a lyrics file for the playing song.
+    LoadLyricsFile,
+    /// Remove the lyrics file loaded for the playing song.
+    ForgetLyricsFile,
     ToggleDevicesPopup,
     /// Ask GitHub for the latest release and report the result to the user.
     CheckForUpdates,

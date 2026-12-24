@@ -1669,6 +1669,8 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         });
     }
 
+    any_visible |= lyrics_section(app, ui, &needle, &mut changed);
+
     let proxy = gettext(locale, "Proxy");
     let proxy_rows = [RowText::new(
         gettext(locale, "Mode, host, port, username and password"),
@@ -2471,7 +2473,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             ),
         ),
     ];
-    if section_matches(&needle, &updates, &update_rows) {
+    if crate::updates::ENABLED && section_matches(&needle, &updates, &update_rows) {
         any_visible = true;
         section(ui, &palette, &updates, |ui| {
             filtered_row(ui, &palette, &needle, &updates, &update_rows[0], |ui| {
@@ -2610,6 +2612,171 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     if changed {
         app.actions.push(Action::SettingsChanged);
     }
+}
+
+/// The Lyrics section: which sources are asked and in what order, and how
+/// the words are shown. Returns whether the search leaves any of it.
+fn lyrics_section(app: &mut App, ui: &mut egui::Ui, needle: &str, changed: &mut bool) -> bool {
+    use crate::lyrics_plus::text::{self, Text};
+    use crate::lyrics_plus::{Alignment, FONT_PERCENT, MAX_DELAY_MS, Mode, Source};
+    let palette = app.palette;
+    let locale = app.locale;
+    let say = |name| text::text(locale, name);
+    let title = gettext(locale, "Lyrics");
+    let sources = RowText::new(say(Text::Sources), say(Text::SourcesDetail));
+    let details: Vec<RowText<'_>> = app
+        .settings
+        .lyrics_plus
+        .sources
+        .iter()
+        .map(|choice| {
+            let detail = match choice.source {
+                Source::Local => Text::LocalDetail,
+                Source::Spotify => Text::SpotifyDetail,
+                Source::Lrclib => Text::LrclibDetail,
+                Source::Lrcred => Text::LrcredDetail,
+                Source::Netease => Text::NeteaseDetail,
+            };
+            RowText::new(text::source(locale, choice.source), say(detail))
+        })
+        .collect();
+    let rows = [
+        RowText::new(say(Text::Mode), say(Text::ModeDetail)),
+        RowText::new(say(Text::Translation), say(Text::TranslationDetail)),
+        RowText::new(say(Text::Romanization), say(Text::RomanizationDetail)),
+        RowText::new(say(Text::Alignment), say(Text::AlignmentDetail)),
+        RowText::new(say(Text::Size), say(Text::SizeDetail)),
+        RowText::new(say(Text::Delay), say(Text::DelayDetail)),
+    ];
+    let listed = section_matches(needle, &title, std::slice::from_ref(&sources));
+    if !listed
+        && !section_matches(needle, &title, &details)
+        && !section_matches(needle, &title, &rows)
+    {
+        return false;
+    }
+    section(ui, &palette, &title, |ui| {
+        filtered_note(ui, &palette, needle, &title, &sources);
+        // The whole list or nothing: its order is what it is about.
+        if listed || section_matches(needle, &title, &details) {
+            let last = details.len().saturating_sub(1);
+            let mut moved = None;
+            let mut switched = false;
+            for (index, row) in details.iter().enumerate() {
+                widgets::setting_row(ui, &palette, &row.title, &row.description, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        // A wide row runs from its right edge, so what comes
+                        // last is drawn first there.
+                        let backwards = ui.layout().prefer_right_to_left();
+                        let mut steps = [
+                            (Icon::ChevronUp, Text::MoveUp, true, index > 0),
+                            (Icon::ChevronDown, Text::MoveDown, false, index < last),
+                        ];
+                        let mut switch = |ui: &mut egui::Ui| {
+                            let on = &mut app.settings.lyrics_plus.sources[index].on;
+                            switched |= widgets::switch(ui, &palette, &row.title, on).changed();
+                        };
+                        if backwards {
+                            steps.reverse();
+                            switch(ui);
+                        }
+                        for (icon, name, up, possible) in steps {
+                            let label = format!("{}: {}", say(name), row.title);
+                            ui.add_enabled_ui(possible, |ui| {
+                                let button = theme::icon_button(
+                                    ui,
+                                    icon,
+                                    16.0,
+                                    palette.secondary,
+                                    palette.text,
+                                    &label,
+                                );
+                                if button.clicked() {
+                                    moved = Some((index, up));
+                                }
+                            });
+                        }
+                        if !backwards {
+                            switch(ui);
+                        }
+                    });
+                });
+            }
+            if let Some((index, up)) = moved {
+                app.settings.lyrics_plus.move_source(index, up);
+            }
+            if switched || moved.is_some() {
+                *changed = true;
+                app.actions.push(Action::RefreshLyrics);
+            }
+        }
+        let mut modes = Mode::ALL.map(|mode| (mode, super::lyrics_plus::mode_name(locale, mode)));
+        filtered_row_sized(ui, &palette, needle, &title, &rows[0], 330.0, |ui| {
+            if ui.layout().prefer_right_to_left() {
+                modes.reverse();
+            }
+            let current = app.settings.lyrics_plus.mode;
+            if let Some(mode) = widgets::wrapped_chips(ui, &palette, &modes, current)
+                && mode != current
+            {
+                app.settings.lyrics_plus.mode = mode;
+                *changed = true;
+                app.actions.push(Action::RefreshLyrics);
+            }
+        });
+        filtered_row(ui, &palette, needle, &title, &rows[1], |ui| {
+            let on = &mut app.settings.lyrics_plus.translation;
+            *changed |= widgets::switch(ui, &palette, &rows[1].title, on).changed();
+        });
+        filtered_row(ui, &palette, needle, &title, &rows[2], |ui| {
+            let on = &mut app.settings.lyrics_plus.romanization;
+            *changed |= widgets::switch(ui, &palette, &rows[2].title, on).changed();
+        });
+        let mut sides = Alignment::ALL.map(|side| {
+            let name = match side {
+                Alignment::Left => Text::Left,
+                Alignment::Center => Text::Center,
+                Alignment::Right => Text::Right,
+            };
+            (side, say(name))
+        });
+        filtered_row_sized(ui, &palette, needle, &title, &rows[3], 280.0, |ui| {
+            if ui.layout().prefer_right_to_left() {
+                sides.reverse();
+            }
+            let current = app.settings.lyrics_plus.alignment;
+            if let Some(side) = widgets::wrapped_chips(ui, &palette, &sides, current) {
+                app.settings.lyrics_plus.alignment = side;
+                *changed = true;
+            }
+        });
+        filtered_row(ui, &palette, needle, &title, &rows[4], |ui| {
+            let size = &mut app.settings.lyrics_plus.font_percent;
+            *changed |= setting_slider(
+                ui,
+                &palette,
+                size,
+                FONT_PERCENT,
+                |slider| slider.step_by(5.0),
+                |value| value.suffix("%"),
+            )
+            .changed();
+        });
+        filtered_row(ui, &palette, needle, &title, &rows[5], |ui| {
+            let delay = &mut app.settings.lyrics_plus.delay_ms;
+            *changed |= setting_slider(
+                ui,
+                &palette,
+                delay,
+                -MAX_DELAY_MS..=MAX_DELAY_MS,
+                |slider| slider.step_by(100.0),
+                |value| value.speed(10.0).suffix(" ms"),
+            )
+            .changed();
+        });
+    });
+    true
 }
 
 /// The choices for starting with the computer, left to right when side by
@@ -3159,7 +3326,7 @@ mod tests {
         assert_eq!(
             RELEASE_NOTES_URL,
             format!(
-                "https://github.com/crmne/spotifast/releases/tag/v{}",
+                "https://github.com/eki-github/spotifast-lyrics-plus/releases/tag/v{}",
                 env!("CARGO_PKG_VERSION")
             )
         );

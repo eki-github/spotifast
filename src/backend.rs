@@ -847,6 +847,14 @@ pub enum Command {
         selected:
             std::pin::Pin<Box<dyn std::future::Future<Output = Option<rfd::FileHandle>> + Send>>,
     },
+    /// Keep the lyrics file the listener picks for `uri`.
+    LoadLyricsFile {
+        uri: String,
+        selected:
+            std::pin::Pin<Box<dyn std::future::Future<Output = Option<rfd::FileHandle>> + Send>>,
+    },
+    /// Remove the lyrics file kept for a song.
+    ForgetLyricsFile(String),
     /// Find the songs in the local files folder, off the UI thread, as the
     /// player does when it starts.
     ScanLocalFiles(std::path::PathBuf),
@@ -1098,6 +1106,9 @@ pub struct LyricsRequest {
     /// The local file a `spotify:local:` track plays from, whose own
     /// lyrics come before LRCLIB's.
     pub local_file: Option<std::path::PathBuf>,
+    /// Who to ask, in order.
+    pub sources: Vec<crate::lyrics_plus::Source>,
+    pub mode: crate::lyrics_plus::Mode,
 }
 
 pub enum Event {
@@ -1201,7 +1212,14 @@ pub enum Event {
     /// Track lyrics, or `None` when unavailable.
     Lyrics {
         uri: String,
-        result: Result<Option<crate::lyrics::Lyrics>, String>,
+        result: Result<Option<crate::lyrics_plus::Found>, String>,
+        /// The listener loaded a lyrics file for this song.
+        own_file: bool,
+    },
+    /// A lyrics file was loaded or removed for a song, or could not be.
+    LyricsFile {
+        uri: String,
+        result: Result<(), String>,
     },
     /// The account's playlist tree, folders and all, and which of its
     /// playlists take songs from this account.
@@ -1581,6 +1599,21 @@ impl Backend {
             .set_title("Choose the local files folder")
             .pick_folder();
         self.send(Command::ChooseLocalFilesFolder {
+            selected: Box::pin(selected),
+        });
+    }
+
+    /// Construct the lyrics file dialog on the UI thread, like the cover's.
+    pub fn choose_lyrics_file(&self, uri: String, title: &str) {
+        if self.offline {
+            return;
+        }
+        let selected = rfd::AsyncFileDialog::new()
+            .set_title(title)
+            .add_filter("LRC, TXT, YAML", crate::lyrics_plus::local::EXTENSIONS)
+            .pick_file();
+        self.send(Command::LoadLyricsFile {
+            uri,
             selected: Box::pin(selected),
         });
     }
@@ -2694,6 +2727,19 @@ impl Worker {
                         let folder = selected.await.map(|folder| folder.path().to_path_buf());
                         let _ = events.send(Event::LocalFilesFolderChosen(folder));
                         waker.wake();
+                    });
+                }
+                Command::LoadLyricsFile { uri, selected } => {
+                    self.change_lyrics_file(uri, move |dir, uri| async move {
+                        let file = selected.await?.path().to_path_buf();
+                        let load = move || crate::lyrics_plus::local::load(&dir, &uri, &file);
+                        Some(tokio::task::spawn_blocking(load).await)
+                    });
+                }
+                Command::ForgetLyricsFile(uri) => {
+                    self.change_lyrics_file(uri, move |dir, uri| async move {
+                        let forget = move || crate::lyrics_plus::local::forget(&dir, &uri);
+                        Some(tokio::task::spawn_blocking(forget).await)
                     });
                 }
                 Command::ScanLocalFiles(folder) => {
@@ -5327,36 +5373,42 @@ impl Worker {
         let http = self.http.client();
         let events = self.events.clone();
         let waker = self.waker.clone();
-        let cache_dir = self.dirs.lyrics_cache_dir();
+        let places = LyricsPlaces {
+            own: self.dirs.own_lyrics_dir(),
+            cache: self.dirs.lyrics_cache_dir(),
+        };
         let engine = self.engine.clone();
         tokio::spawn(async move {
-            // A local file's own words go first, then Spotify's: they
-            // follow the recording exactly. Everything else, a signed-out
-            // session included, falls back to LRCLIB.
-            let own = match request.local_file {
-                Some(file) => tokio::task::spawn_blocking(move || crate::local_tags::lyrics(&file))
-                    .await
-                    .ok()
-                    .flatten(),
-                None => None,
-            };
-            let exact = match own {
-                Some(found) => Some(found),
-                None => spotify_lyrics(engine, &request.uri, &cache_dir).await,
-            };
-            let result = match exact {
-                Some(found) => Ok(Some(found)),
-                None => match http {
-                    Ok(http) => crate::lyrics::fetch(&http, &cache_dir, &request.query)
-                        .await
-                        .map_err(|error| format!("{error:#}")),
-                    Err(error) => Err(error),
-                },
-            };
+            let own_file = crate::lyrics_plus::local::exists(&places.own, &request.uri);
+            let result = find_lyrics(http, engine, &places, &request).await;
             let _ = events.send(Event::Lyrics {
                 uri: request.uri,
                 result,
+                own_file,
             });
+            waker.wake();
+        });
+    }
+
+    /// Runs `change` on the lyrics file kept for `uri` and says how it went.
+    /// `None` from it is a cancelled dialog, which changes nothing.
+    fn change_lyrics_file<F, R>(&self, uri: String, change: F)
+    where
+        F: FnOnce(std::path::PathBuf, String) -> R + Send + 'static,
+        R: std::future::Future<Output = Option<Result<anyhow::Result<()>, tokio::task::JoinError>>>
+            + Send
+            + 'static,
+    {
+        let events = self.events.clone();
+        let waker = self.waker.clone();
+        let dir = self.dirs.own_lyrics_dir();
+        tokio::spawn(async move {
+            let result = match change(dir, uri.clone()).await {
+                None => return,
+                Some(Ok(result)) => result.map_err(|error| format!("{error:#}")),
+                Some(Err(error)) => Err(error.to_string()),
+            };
+            let _ = events.send(Event::LyricsFile { uri, result });
             waker.wake();
         });
     }
@@ -7149,6 +7201,88 @@ fn settle<T>(result: Result<T, session_reads::Failure>) -> Option<ApiResult<T>> 
             log::debug!("session read failed: {error}; asking the Web API");
             None
         }
+    }
+}
+
+/// Where lyrics are kept on this computer.
+struct LyricsPlaces {
+    /// Files the listener loaded.
+    own: std::path::PathBuf,
+    /// Answers from the network.
+    cache: std::path::PathBuf,
+}
+
+/// Asks the request's sources in order until one suits its mode, and gives
+/// the best answer there was.
+///
+/// Spotify's lyrics need a signed-in session and fail quietly without one.
+/// A failure of LRCLIB, or of everybody who was asked, is an error, so an
+/// outage never reads as "no lyrics"; one of the smaller services failing
+/// while another answers is only logged.
+async fn find_lyrics(
+    http: Result<reqwest::Client, String>,
+    engine: Option<Arc<Engine>>,
+    places: &LyricsPlaces,
+    request: &LyricsRequest,
+) -> Result<Option<crate::lyrics_plus::Found>, String> {
+    use crate::lyrics_plus::{Choice, Found, Source, cache, local, lrcred, netease};
+    let mut choice = Choice::default();
+    let mut failed: Option<(Source, String)> = None;
+    let mut answered = false;
+    for source in request.sources.iter().copied() {
+        let plain = |found: Option<crate::lyrics::Lyrics>| found.map(|it| Found::new(source, it));
+        let answer = match (source, &http) {
+            (Source::Local, _) => {
+                let (dir, uri) = (places.own.clone(), request.uri.clone());
+                let file = request.local_file.clone();
+                let own = tokio::task::spawn_blocking(move || {
+                    local::read(&dir, &uri)
+                        .or_else(|| file.and_then(|file| crate::local_tags::lyrics(&file)))
+                });
+                Ok(plain(own.await.ok().flatten()))
+            }
+            (Source::Spotify, _) => Ok(plain(
+                spotify_lyrics(engine.clone(), &request.uri, &places.cache).await,
+            )),
+            (_, Err(error)) => Err(anyhow::anyhow!("{error}")),
+            (Source::Lrclib, Ok(http)) => crate::lyrics::fetch(http, &places.cache, &request.query)
+                .await
+                .map(plain),
+            (Source::Lrcred, Ok(http)) => {
+                cache::through(&places.cache, source, &request.query, async {
+                    lrcred::fetch(http, &request.query).await.map(plain)
+                })
+                .await
+            }
+            (Source::Netease, Ok(http)) => {
+                cache::through(
+                    &places.cache,
+                    source,
+                    &request.query,
+                    netease::fetch(http, &request.query),
+                )
+                .await
+            }
+        };
+        match answer {
+            Ok(Some(found)) => {
+                if choice.offer(request.mode, found) {
+                    break;
+                }
+            }
+            Ok(None) => answered |= !matches!(source, Source::Local | Source::Spotify),
+            Err(error) => {
+                log::info!("no lyrics from {}: {error:#}", source.name());
+                if failed.is_none() || source == Source::Lrclib {
+                    failed = Some((source, format!("{error:#}")));
+                }
+            }
+        }
+    }
+    match (choice.into_found(), failed) {
+        (Some(found), _) => Ok(Some(found)),
+        (None, Some((source, error))) if source == Source::Lrclib || !answered => Err(error),
+        (None, _) => Ok(None),
     }
 }
 
@@ -11027,6 +11161,59 @@ mod tests {
                 .is_none()
         );
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn lyrics_sources_are_asked_in_the_chosen_order() {
+        use crate::lyrics_plus::{LyricsPlusSettings, Mode, Source};
+        let root = std::env::temp_dir().join(format!("spotifast-sources-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let places = LyricsPlaces {
+            own: root.join("own"),
+            cache: root.join("cache"),
+        };
+        std::fs::create_dir_all(&places.own).unwrap();
+        let uri = "spotify:track:test";
+        let file = root.join("song.txt");
+        std::fs::write(&file, "A plain line").unwrap();
+        crate::lyrics_plus::local::load(&places.own, uri, &file).unwrap();
+        let timed = crate::lyrics::from_text("[00:01.00] A test line");
+        crate::lyrics::store(&places.cache.join("spotify-v2-test.json"), &timed);
+        let ask = |sources: Vec<Source>, mode| {
+            let request = LyricsRequest {
+                uri: uri.into(),
+                query: crate::lyrics::Query {
+                    artist: "Artist".into(),
+                    title: "Song".into(),
+                    album: String::new(),
+                    duration_ms: 0,
+                },
+                local_file: None,
+                sources,
+                mode,
+            };
+            let places = &places;
+            async move { find_lyrics(Err("no network".into()), None, places, &request).await }
+        };
+        let own_first = LyricsPlusSettings::default().order();
+        let source = |found: Result<Option<crate::lyrics_plus::Found>, String>| {
+            found.unwrap().map(|found| found.source)
+        };
+        assert_eq!(
+            source(ask(own_first.clone(), Mode::Auto).await),
+            Some(Source::Spotify),
+            "timed lyrics beat a plain file"
+        );
+        assert_eq!(
+            source(ask(own_first, Mode::Unsynced).await),
+            Some(Source::Local)
+        );
+        let only = |source| ask(vec![source], Mode::Auto);
+        assert_eq!(source(only(Source::Local).await), Some(Source::Local));
+        assert!(only(Source::Lrcred).await.is_err(), "nobody answered");
+        assert!(only(Source::Lrclib).await.is_err());
+        assert_eq!(source(ask(Vec::new(), Mode::Auto).await), None);
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     /// Old "none"s stop counting, old finds keep working, and a new "none"

@@ -13,6 +13,7 @@ pub mod library;
 mod line;
 pub mod login;
 mod lyrics;
+mod lyrics_plus;
 pub mod new_releases;
 pub mod palette;
 pub mod player_bar;

@@ -890,6 +890,58 @@ fn sample_lyrics() -> crate::lyrics::Lyrics {
     }
 }
 
+/// Test lines for `--demo-show lyrics-plus`, with a reading and a translation
+/// under each, as a source that has both gives them.
+#[cfg(any(test, feature = "demo"))]
+fn sample_found() -> crate::lyrics_plus::Found {
+    let lines = [
+        ("これは テストの ぎょうです", "This is a test line"),
+        (
+            "つぎの ぎょうは すこし ながいです",
+            "The next line is a little longer",
+        ),
+        (
+            "ことばが ひとつずつ ひかります",
+            "The words light up one by one",
+        ),
+        ("したに よみかたが でます", "The reading shows underneath"),
+        (
+            "そのしたに ほんやくが でます",
+            "The translation shows under that",
+        ),
+        ("ここで おわりです", "This is the end"),
+    ];
+    let mut text = String::new();
+    for (index, (line, _)) in (0u32..).zip(lines) {
+        let start = 55_000 + index * 6_500;
+        let stamp = |ms: u32| {
+            format!(
+                "{:02}:{:02}.{:02}",
+                ms / 60_000,
+                ms / 1_000 % 60,
+                ms / 10 % 100
+            )
+        };
+        text.push_str(&format!("[{}]", stamp(start)));
+        for (word, piece) in (0u32..).zip(line.split(' ')) {
+            text.push_str(&format!("<{}>{piece} ", stamp(start + word * 1_500)));
+        }
+        text.push('\n');
+    }
+    crate::lyrics_plus::Found {
+        source: crate::lyrics_plus::Source::Lrcred,
+        lyrics: crate::lyrics::Lyrics {
+            lines: crate::lyrics::parse_lrc(&text),
+            synced: true,
+            instrumental: false,
+        },
+        translation: lines
+            .iter()
+            .map(|(_, meaning)| (*meaning).to_owned())
+            .collect(),
+    }
+}
+
 /// Invented friends for `--demo-show friends`: one listening now, long
 /// titles in two scripts, and each kind of place a song plays from.
 #[cfg(feature = "demo")]
@@ -1643,6 +1695,10 @@ pub fn apply_flags(app: &mut App, page: Option<&str>, show: Option<&str>) {
                 app.show_update = true;
             }
             // Settings filtered down to the automatic update switch.
+            "settings-lyrics" => {
+                let lyrics = crate::i18n::gettext(app.locale, "Lyrics").into_owned();
+                app.winamp.demo_settings_filter = Some(lyrics);
+            }
             "settings-updates" => {
                 app.winamp.demo_settings_filter = Some("Update automatically".into());
             }
@@ -1999,6 +2055,21 @@ pub fn apply_flags(app: &mut App, page: Option<&str>, show: Option<&str>) {
                 if surface == "lyrics-fullscreen" {
                     app.actions.push(Action::SetLyricsFullscreen(true));
                 }
+            }
+            // Lyrics Plus: a reading and a translation under each line, in
+            // the panel or drawn full screen in the window as it is.
+            "lyrics-plus" | "lyrics-plus-view" | "lyrics-plus-center" => {
+                let found = sample_found();
+                app.lyrics_uri = app.now_playing().map(|now| now.uri);
+                app.lyrics_extras = crate::lyrics_plus::Extras::of(&found);
+                app.lyrics = Loadable::Loaded(Some(found.lyrics));
+                app.settings.lyrics_plus.romanization = true;
+                if surface == "lyrics-plus-center" {
+                    app.settings.lyrics_plus.alignment = crate::lyrics_plus::Alignment::Center;
+                }
+                app.lyrics_following = true;
+                app.show_lyrics_panel = true;
+                app.lyrics_fullscreen = (surface != "lyrics-plus").then_some(false);
             }
             // Full-screen lyrics drawn in the window as it is, for shots at
             // a chosen size, which a real full screen would override.
@@ -3223,6 +3294,40 @@ mod tests {
             );
             assert!(!app.show_queue_panel);
             app.backend.shutdown();
+        }
+    }
+
+    #[test]
+    fn lyrics_plus_options_change_what_is_shown() {
+        use crate::lyrics_plus::Mode;
+        use crate::lyrics_plus::text::{Text, text};
+        use egui::accesskit::Role;
+        let (ctx, mut app) = accessible_app("lyrics-plus-options");
+        let found = sample_found();
+        app.show_lyrics_panel = true;
+        app.lyrics_uri = app.now_playing().map(|now| now.uri);
+        app.lyrics_extras = crate::lyrics_plus::Extras::of(&found);
+        app.lyrics = Loadable::Loaded(Some(found.lyrics));
+        for mode in Mode::ALL {
+            app.settings.lyrics_plus.mode = mode;
+            app.settings.lyrics_plus.romanization = mode != Mode::Synced;
+            for align in crate::lyrics_plus::Alignment::ALL {
+                app.settings.lyrics_plus.alignment = align;
+                let tree = accessible_frame(&ctx, &mut app, vec![]);
+                let label = text(app.locale, Text::Options);
+                accessible_node(&tree, label, Role::Button);
+                let shown = |wanted: &str| {
+                    tree.nodes.iter().any(|(_, node)| {
+                        node.value() == Some(wanted) || node.label() == Some(wanted)
+                    })
+                };
+                assert!(shown("This is a test line"), "{mode:?} {align:?}");
+                assert_eq!(
+                    shown("koreha tesutono gyoudesu"),
+                    mode != Mode::Synced,
+                    "{mode:?} {align:?}"
+                );
+            }
         }
     }
 
@@ -9624,7 +9729,7 @@ mod tests {
                 // Draw the full Settings page, including MilkDrop.
                 screen_rect: Some(egui::Rect::from_min_size(
                     egui::Pos2::ZERO,
-                    egui::vec2(1280.0, 4000.0),
+                    egui::vec2(1280.0, 5200.0),
                 )),
                 ..Default::default()
             };

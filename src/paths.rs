@@ -209,6 +209,11 @@ impl AppDirs {
         self.cache.join("skin-previews")
     }
 
+    /// Lyrics files the listener loaded for single songs.
+    pub fn own_lyrics_dir(&self) -> PathBuf {
+        self.config.join("lyrics")
+    }
+
     pub fn lyrics_cache_dir(&self) -> PathBuf {
         self.cache.join("lyrics")
     }
