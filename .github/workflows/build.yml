@@ -1,0 +1,137 @@
+name: Build
+
+# Checks, builds and packages Spotifast Lyrics Plus for Linux and Windows.
+# Each run keeps its packages as artifacts; a `v*` tag publishes them.
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  quality:
+    name: Quality
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - name: GUI build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libasound2-dev libpipewire-0.3-dev libxkbcommon-dev \
+            libwayland-dev libgl1-mesa-dev cmake libclang-dev
+      - name: Formatting
+        run: cargo fmt --all --check
+      - name: Dependency sources
+        run: python3 .github/scripts/check-dependency-sources.py
+      - name: Clippy
+        run: cargo clippy --locked --all-targets -- -D warnings
+
+  build:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Linux x64
+            os: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+          - name: Windows x64
+            os: windows-latest
+            target: x86_64-pc-windows-msvc
+    env:
+      # projectm-sys asks CMake for a Visual Studio generator that the runner
+      # image may not have; Ninja in the MSVC environment always works.
+      CMAKE_GENERATOR: Ninja
+      PACKAGE: spotifast-lyrics-plus-${{ matrix.target }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: GUI build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libasound2-dev libpipewire-0.3-dev libxkbcommon-dev \
+            libwayland-dev libgl1-mesa-dev cmake libclang-dev ninja-build
+      # libprojectM (MilkDrop) reads OpenGL through GLEW on Windows, built
+      # against the static runtime .cargo/config.toml asks for.
+      - name: GLEW for libprojectM
+        if: runner.os == 'Windows'
+        run: vcpkg install glew:x64-windows-static
+      - name: MSVC environment
+        if: runner.os == 'Windows'
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+      - name: Tests
+        run: cargo test --locked --lib --bins --tests
+      # Whether the real services still answer. They may be down or refuse a
+      # runner's address, which says nothing about this change.
+      - name: Live lyrics sources
+        if: runner.os == 'Linux'
+        continue-on-error: true
+        run: cargo test --locked --lib live_sources -- --ignored --nocapture
+      - name: Release build
+        run: cargo build --locked --release --target ${{ matrix.target }}
+      - name: Start it once
+        shell: bash
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1)
+          printed=$(target/${{ matrix.target }}/release/spotifast --version | tr -d '\r')
+          test "$printed" = "spotifast $version"
+      - name: Package
+        shell: bash
+        run: |
+          mkdir -p "dist/$PACKAGE"
+          cp README.md LICENSE "dist/$PACKAGE/"
+          if [ "$RUNNER_OS" = Windows ]; then
+            cp target/${{ matrix.target }}/release/spotifast.exe packaging/spotifast-portable.txt "dist/$PACKAGE/"
+            cd dist && 7z a "$PACKAGE.zip" "$PACKAGE"
+          else
+            cp target/${{ matrix.target }}/release/spotifast packaging/install-linux.sh "dist/$PACKAGE/"
+            cp packaging/applications/spotifast.desktop packaging/icons/spotifast.svg "dist/$PACKAGE/"
+            cd dist && tar czf "$PACKAGE.tar.gz" "$PACKAGE"
+          fi
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.target }}
+          path: |
+            dist/*.zip
+            dist/*.tar.gz
+          if-no-files-found: error
+
+  release:
+    name: Release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [quality, build]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1)
+          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
+            echo "::error::the tag is $GITHUB_REF_NAME, but Cargo.toml says $version"
+            exit 1
+          fi
+          (cd dist && sha256sum -- * > checksums.txt)
+          gh release create "$GITHUB_REF_NAME" dist/* \
+            --title "Spotifast Lyrics Plus $version" --notes-file RELEASE_NOTES.md
