@@ -13,11 +13,15 @@ permissions:
   contents: read
 
 concurrency:
-  group: build-${{ github.ref }}
+  group: ci-${{ github.ref }}
   cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
 
 env:
   CARGO_TERM_COLOR: always
+  # Debug information and incremental state of every test binary fill the
+  # runner's disk, and nothing here reads them.
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_INCREMENTAL: "0"
 
 jobs:
   quality:
@@ -37,8 +41,50 @@ jobs:
       - name: Clippy
         run: cargo clippy --locked --all-targets -- -D warnings
 
+  test:
+    name: Tests, ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Linux x64
+            os: ubuntu-24.04
+          - name: Windows x64
+            os: windows-latest
+    env:
+      # projectm-sys asks CMake for a Visual Studio generator that the runner
+      # image may not have; Ninja in the MSVC environment always works.
+      CMAKE_GENERATOR: Ninja
+    steps:
+      - uses: actions/checkout@v7
+      - name: GUI build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libasound2-dev libpipewire-0.3-dev libxkbcommon-dev \
+            libwayland-dev libgl1-mesa-dev cmake libclang-dev ninja-build
+      # libprojectM (MilkDrop) reads OpenGL through GLEW on Windows, built
+      # against the static runtime .cargo/config.toml asks for.
+      - name: GLEW for libprojectM
+        if: runner.os == 'Windows'
+        run: vcpkg install glew:x64-windows-static
+      - name: MSVC environment
+        if: runner.os == 'Windows'
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+      - name: Tests
+        run: cargo test --locked --lib --bins --tests
+      # Whether the real services still answer. They may be down or refuse a
+      # runner's address, which says nothing about this change.
+      - name: Live lyrics sources
+        if: runner.os == 'Linux'
+        continue-on-error: true
+        run: cargo test --locked --lib live_sources -- --ignored --nocapture
+
   build:
-    name: ${{ matrix.name }}
+    name: Package, ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -73,14 +119,6 @@ jobs:
         uses: ilammy/msvc-dev-cmd@v1
         with:
           arch: x64
-      - name: Tests
-        run: cargo test --locked --lib --bins --tests
-      # Whether the real services still answer. They may be down or refuse a
-      # runner's address, which says nothing about this change.
-      - name: Live lyrics sources
-        if: runner.os == 'Linux'
-        continue-on-error: true
-        run: cargo test --locked --lib live_sources -- --ignored --nocapture
       - name: Release build
         run: cargo build --locked --release --target ${{ matrix.target }}
       - name: Start it once
@@ -113,7 +151,7 @@ jobs:
   release:
     name: Release
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [quality, build]
+    needs: [quality, test, build]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
