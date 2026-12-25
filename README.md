@@ -52,7 +52,14 @@ tar xzf spotifast-lyrics-plus-x86_64-unknown-linux-gnu.tar.gz
 ./spotifast-lyrics-plus-x86_64-unknown-linux-gnu/install-linux.sh
 ```
 
-Odtwarzanie na komputerze wymaga Spotify Premium, tak jak w oryginale. Ten fork nie aktualizuje się sam. **Sprawdź aktualizacje** otwiera stronę z wydaniami.
+**Pierwsze uruchomienie:** Spotify wymaga jednorazowej rejestracji, tak samo jak w oryginale. Trwa około dwóch minut, a program pokazuje te kroki na ekranie logowania:
+
+1. Na [developer.spotify.com/dashboard](https://developer.spotify.com/dashboard) kliknij **Create app**. Nazwa może być dowolna.
+2. W **Redirect URIs** wpisz dokładnie `http://127.0.0.1:8989/login`.
+3. Zaznacz **Web API**, zaakceptuj warunki i zapisz.
+4. Wklej **Client ID** w programie i zaloguj się.
+
+Rejestracja i odtwarzanie na komputerze wymagają Spotify Premium, tak jak w oryginale. Ten fork nie aktualizuje się sam. **Sprawdź aktualizacje** otwiera stronę z wydaniami.
 
 ## English
 
@@ -87,7 +94,14 @@ Download a package from the [releases](https://github.com/eki-github/spotifast-l
 
 **Linux (x64, glibc 2.39 or newer, such as Ubuntu 24.04):** extract the `.tar.gz` and run `install-linux.sh` from it. It installs for your user only; `--uninstall` removes it.
 
-Playing on the computer needs Spotify Premium, as in the original. This fork does not update itself: **Check for updates** opens the releases page.
+**First start:** Spotify asks for a one-time registration, as in the original. It takes about two minutes, and the sign-in screen shows these steps:
+
+1. Open [developer.spotify.com/dashboard](https://developer.spotify.com/dashboard) and click **Create app**. Any name will do.
+2. Under **Redirect URIs**, add exactly `http://127.0.0.1:8989/login`.
+3. Tick **Web API**, accept the terms and save.
+4. Paste the **Client ID** into the app and sign in.
+
+Registering, and playing on the computer, need Spotify Premium, as in the original. This fork does not update itself: **Check for updates** opens the releases page.
 
 ## Build
 
