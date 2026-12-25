@@ -438,7 +438,7 @@ main fields are:
 | `milkdrop_fullscreen` | `false` | The MilkDrop window fills the screen |
 | `milkdrop_panel_height` | `232` | The MilkDrop panel's height in the mini player, in skin pixels |
 | `lyrics_milkdrop` | `false` | MilkDrop rather than the cover's art behind full screen lyrics |
-| `lyrics_plus` | sources, `auto` | Lyrics sources and their order, mode, translation, romanization, alignment, text size and delays |
+| `lyrics_plus` | sources, `auto` | Lyrics sources and their order, mode, translation, romanization, alignment, text size, delays, and the source chosen for single songs |
 | `milkdrop_size` | `640, 480` | The MilkDrop window's size in points |
 | `keep_playing_in_background` | `true` | Close to tray |
 | `tray_icon` | `colour` | Linux and Windows: the tray icon in `colour`, or in `white` or `black` to match the panel or taskbar. macOS ignores it: the menu bar draws its icon black or white to match itself |

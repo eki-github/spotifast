@@ -507,10 +507,11 @@ fn contents(app: &mut App, ui: &mut egui::Ui) {
         Loadable::Loaded(Some(lyrics)) => app.settings.lyrics_plus.mode.present(lyrics.clone()),
     };
     // The lyrics' own clock, which the listener may set ahead or behind.
-    now.position_ms = app
-        .settings
-        .lyrics_plus
-        .lyrics_position(&now.uri, now.position_ms);
+    now.position_ms = app.settings.lyrics_plus.lyrics_position(
+        &now.uri,
+        app.lyrics_extras.source,
+        now.position_ms,
+    );
     let align = app.settings.lyrics_plus.alignment.align();
 
     let active = lyrics.active_line(now.position_ms);
@@ -624,7 +625,11 @@ fn contents(app: &mut App, ui: &mut egui::Ui) {
                     && response.clicked()
                     && let Some(at_ms) = line.at_ms
                 {
-                    let at_ms = app.settings.lyrics_plus.song_position(&now.uri, at_ms);
+                    let source = app.lyrics_extras.source;
+                    let at_ms = app
+                        .settings
+                        .lyrics_plus
+                        .song_position(&now.uri, source, at_ms);
                     app.actions.push(Action::Seek(at_ms));
                     app.lyrics_following = true;
                 }
@@ -1335,10 +1340,11 @@ fn fullscreen_contents(app: &mut App, ui: &mut egui::Ui) {
         Loadable::Loaded(Some(lyrics)) => app.settings.lyrics_plus.mode.present(lyrics.clone()),
     };
     // The lyrics' own clock, which the listener may set ahead or behind.
-    now.position_ms = app
-        .settings
-        .lyrics_plus
-        .lyrics_position(&now.uri, now.position_ms);
+    now.position_ms = app.settings.lyrics_plus.lyrics_position(
+        &now.uri,
+        app.lyrics_extras.source,
+        now.position_ms,
+    );
     let align = app.settings.lyrics_plus.alignment.align();
 
     let active = lyrics.active_line(now.position_ms);
@@ -1486,7 +1492,11 @@ fn fullscreen_contents(app: &mut App, ui: &mut egui::Ui) {
                     && response.clicked()
                     && let Some(at_ms) = line.at_ms
                 {
-                    let at_ms = app.settings.lyrics_plus.song_position(&now.uri, at_ms);
+                    let source = app.lyrics_extras.source;
+                    let at_ms = app
+                        .settings
+                        .lyrics_plus
+                        .song_position(&now.uri, source, at_ms);
                     app.actions.push(Action::Seek(at_ms));
                     app.actions.push(Action::FollowLyrics);
                 }

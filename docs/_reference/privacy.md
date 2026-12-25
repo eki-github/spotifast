@@ -55,20 +55,23 @@ Spotifast connects only to the services below.
   service, which answers with the account's feed of new releases; when it
   cannot, the Web API is asked for the followed artists and their latest
   albums. The shelf is saved in the same Home cache.
-- **LRCLIB.** When the lyrics panel is open and neither Spotify nor, for a
-  local file, the file itself has lyrics for the song, Spotifast sends its
-  artist, title, album and length to [lrclib.net](https://lrclib.net).
-  Nothing identifying you is included. Short overloads are retried within a
-  20-second lookup budget, respecting `Retry-After`; search can recover when
-  the exact lookup is temporarily unavailable. A failed lookup can use older
-  cached lyrics, but never caches an outage as a missing transcription.
+- **LRCLIB.** While lyrics are on show, Spotifast sends the playing song's
+  artist, title, album and length to [lrclib.net](https://lrclib.net), unless
+  it is turned off in **Settings > Lyrics** or the mode, a file or the source
+  chosen for the song settles it before. In Auto and Karaoke that includes
+  songs Spotify has lyrics for, to look for karaoke. Nothing identifying you
+  is included. Short overloads are retried within a 20-second lookup budget,
+  respecting `Retry-After`; search can recover when the exact lookup is
+  temporarily unavailable. A failed lookup can use older cached lyrics, but
+  never caches an outage as a missing transcription.
 - **lrc.red and Netease.** Lyrics Plus asks the sources turned on in
-  **Settings > Lyrics**, in their order, and stops at the first that has
-  lyrics for the chosen mode. [lrc.red](https://lrc.red) gets the song's title
-  and artist, then its recording code. Netease (`music.163.com`, in China)
-  gets the title and artist, then its own number for the song. It is off until
-  you turn it on. Nothing identifying you is included, but like any website
-  both see your IP address.
+  **Settings > Lyrics**, in their order, until one has what the chosen mode is
+  after, which is karaoke in Auto. Opening the list of sources in the lyrics
+  menu asks all of them. [lrc.red](https://lrc.red) gets the song's title and
+  artist, then its recording code. Netease (`music.163.com`, in China) gets
+  the title and artist, then its own number for the song. It is off until you
+  turn it on. Nothing identifying you is included, but like any website both
+  see your IP address.
 - **GitHub.** This fork does not check for updates. The first opening of
   MilkDrop fetches files from GitHub. No Spotify data is sent.
 - **Your local network.** Spotifast looks for Spotify Connect speakers over

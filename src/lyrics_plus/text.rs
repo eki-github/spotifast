@@ -29,8 +29,8 @@ macro_rules! texts {
 texts! {
     Options: "Lyrics options", "Opcje tekstu";
     Sources: "Sources", "Źródła";
-    SourcesDetail: "Asked from top to bottom, until one has lyrics for the chosen mode.",
-        "Sprawdzane od góry do dołu, aż któreś ma tekst dla wybranego trybu.";
+    SourcesDetail: "When several have the same kind of lyrics, the upper one is shown.",
+        "Gdy kilka źródeł ma taki sam rodzaj tekstu, pokazywane jest to wyżej.";
     LocalFile: "Local file", "Plik lokalny";
     LocalDetail: "A file you load for the song, or the words in a local track.",
         "Plik wczytany dla utworu albo tekst zapisany w lokalnym utworze.";
@@ -45,8 +45,8 @@ texts! {
     MoveUp: "Move up", "Przesuń wyżej";
     MoveDown: "Move down", "Przesuń niżej";
     Mode: "Mode", "Tryb";
-    ModeDetail: "Auto shows what the source has. Karaoke and Synced show only lyrics timed that way.",
-        "Auto pokazuje to, co ma źródło. Karaoke i Zsynchronizowany pokazują tylko teksty z taką synchronizacją.";
+    ModeDetail: "Auto prefers karaoke, then synced lyrics. Karaoke and Synced show only lyrics timed that way.",
+        "Auto wybiera karaoke, a gdy go nie ma, tekst zsynchronizowany. Karaoke i Zsynchronizowany pokazują tylko teksty z taką synchronizacją.";
     NoKaraoke: "No karaoke for this song", "Brak karaoke dla tego utworu";
     NotSynced: "No synced lyrics for this song", "Brak zsynchronizowanego tekstu dla tego utworu";
     OtherTiming: "Switch to Auto mode to see its lyrics.", "Przełącz na tryb Auto, żeby zobaczyć tekst.";
@@ -80,6 +80,14 @@ texts! {
     ForgetFile: "Remove the loaded file", "Usuń wczytany plik";
     FileFailed: "Couldn't load the lyrics: {error}", "Nie udało się wczytać tekstu: {error}";
     From: "Lyrics from {source}", "Tekst z: {source}";
+    ChooseSource: "Lyrics source", "Źródło tekstu";
+    Automatic: "Automatic", "Automatycznie";
+    HasKaraoke: "karaoke", "karaoke";
+    HasLines: "synced", "zsynchronizowany";
+    HasPlain: "plain text", "zwykły tekst";
+    HasNoWords: "instrumental", "instrumentalny";
+    HasNothing: "no lyrics", "brak tekstu";
+    NotReached: "not reachable", "niedostępne";
 }
 
 /// `text` in the interface's language, or in English.

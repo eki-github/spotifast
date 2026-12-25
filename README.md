@@ -17,12 +17,13 @@
 
 | Funkcja | Jak działa |
 | --- | --- |
-| **Źródła tekstów** | Plik lokalny, Spotify, LRCLIB, lrc.red i Netease. W **Ustawieniach → Tekst** włączasz je, wyłączasz i ustawiasz kolejność. Netease jest domyślnie wyłączone. |
+| **Źródła tekstów** | Plik lokalny, Spotify, LRCLIB, lrc.red i Netease. W **Ustawieniach → Tekst** włączasz je, wyłączasz i ustawiasz kolejność. Netease jest domyślnie wyłączone. Dla granego utworu źródło zmienisz w **⋯ → Tekst z: …**: lista pokazuje, co każde z nich ma, a wybór zostaje zapamiętany. |
 | **Karaoke** | Każde słowo zapala się od razu, w chwili, gdy trzeba je zaśpiewać. Potrzebuje źródła z synchronizacją co słowo (głównie LRCLIB i lrc.red, rzadko Netease). |
-| **Tryby** | Auto, karaoke, zsynchronizowany i zwykły tekst. Wybrany tryb zostaje dla kolejnych utworów. Karaoke i zsynchronizowany pokazują tylko teksty z taką synchronizacją, a gdy utwór jej nie ma, zobaczysz o tym informację. |
+| **Tryby** | Auto wybiera karaoke, a gdy go nie ma, tekst zsynchronizowany, najpierw ze Spotify. Karaoke i zsynchronizowany pokazują tylko teksty z taką synchronizacją, a gdy utwór jej nie ma, zobaczysz o tym informację. Jest też zwykły tekst. Wybrany tryb zostaje dla kolejnych utworów. |
+| **Kontrola synchronizacji** | Teksty z innych serwisów są porównywane z czasami wersów ze Spotify. Stałe przesunięcie jest poprawiane, a gdy tekst się rozjeżdża, Auto zostaje przy Spotify. |
 | **Tłumaczenie** | Pod każdym wersem, gdy źródło je ma. Dziś ma je tylko Netease, po chińsku. |
 | **Zapis łaciński** | Koreański, japońska kana i chiński (pinyin). |
-| **Opóźnienie** | Osobno dla utworu i wspólne dla wszystkich. |
+| **Opóźnienie** | Wspólne dla wszystkich utworów i osobne dla utworu, dla każdego źródła inne. |
 | **Własne pliki** | Wczytaj `.lrc`, `.txt` albo Lyricsfile (`.yaml`) dla granego utworu. |
 | **Wygląd** | Rozmiar tekstu i wyrównanie, w panelu i na pełnym ekranie. |
 
@@ -59,12 +60,13 @@ Odtwarzanie na komputerze wymaga Spotify Premium, tak jak w oryginale. Ten fork 
 
 | Feature | How it works |
 | --- | --- |
-| **Lyrics sources** | Local file, Spotify, LRCLIB, lrc.red and Netease. Turn them on or off and order them in **Settings → Lyrics**. Netease is off by default. |
+| **Lyrics sources** | Local file, Spotify, LRCLIB, lrc.red and Netease. Turn them on or off and order them in **Settings → Lyrics**. Netease is off by default. For the playing song, change the source in **⋯ → Lyrics from …**: the list shows what each of them has, and the choice is remembered. |
 | **Karaoke** | Each word lights up at once, right when it is sung. Needs a source that times words (mostly LRCLIB and lrc.red, rarely Netease). |
-| **Modes** | Auto, karaoke, synced and plain text. The chosen mode stays for the next songs. Karaoke and synced show only lyrics timed that way, and say so when a song has none. |
+| **Modes** | Auto prefers karaoke, then synced lyrics, Spotify's first. Karaoke and synced show only lyrics timed that way, and say so when a song has none. There is plain text too. The chosen mode stays for the next songs. |
+| **Timing check** | Lyrics from other services are held against the line times of Spotify's. A constant offset is corrected, and when they drift apart, Auto stays with Spotify. |
 | **Translation** | Under each line when the source has one. Today only Netease does, in Chinese. |
 | **Romanization** | Korean, Japanese kana and Chinese (pinyin). |
-| **Delay** | For one song, and for all of them. |
+| **Delay** | For all songs, and for one song, with each source on its own. |
 | **Your own files** | Load an `.lrc`, `.txt` or Lyricsfile (`.yaml`) for the playing song. |
 | **Look** | Text size and alignment, in the panel and in full screen. |
 

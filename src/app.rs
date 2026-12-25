@@ -1054,13 +1054,20 @@ pub struct App {
     pub lyrics: Loadable<Option<crate::lyrics::Lyrics>>,
     /// Where the lyrics above came from, and their translation and reading.
     pub lyrics_extras: crate::lyrics_plus::Extras,
-    /// The listener loaded a lyrics file for the song above.
-    pub lyrics_own_file: bool,
     /// Why there are none above: somebody has the words, but nobody times
     /// them the way the chosen mode shows.
     pub lyrics_other_timing: bool,
+    /// Everything the sources have said about the song above, which another
+    /// mode or source is chosen from without asking them again.
+    pub lyrics_answers: crate::lyrics_plus::Answers,
+    /// The sources that could not be asked about it.
+    pub lyrics_unreachable: Vec<crate::lyrics_plus::Source>,
+    /// What the answers above are about, under whatever URI it plays.
+    lyrics_query: Option<crate::lyrics::Query>,
     /// The latest lyrics request, the only one whose answer counts.
     lyrics_request: u64,
+    /// The latest request that asked every source.
+    lyrics_asked_all: Option<u64>,
     /// Whether the panel follows the current line. Manual scrolling disables
     /// it until Follow is used or the track changes.
     pub lyrics_following: bool,
@@ -1473,6 +1480,20 @@ const SOLOIST_PREFS_SETTLE: Duration = Duration::from_millis(600);
 /// How many of Soloist's format reports to keep: it opens the next song's
 /// file before the current one ends, so they are matched by track URI.
 const SOLOIST_STREAMS_KEPT: usize = 3;
+/// What the lyrics services are asked for the playing song.
+fn lyrics_query(now: &NowPlaying) -> crate::lyrics::Query {
+    crate::lyrics::Query {
+        artist: now
+            .artists
+            .first()
+            .map(|artist| artist.name.clone())
+            .unwrap_or_default(),
+        title: now.title.clone(),
+        album: now.album_name.clone(),
+        duration_ms: now.duration_ms,
+    }
+}
+
 /// How long to wait before each new try at lyrics that failed.
 const LYRICS_RETRIES: [Duration; 4] = [
     Duration::from_secs(5),
@@ -1887,9 +1908,12 @@ impl App {
             lyrics_retry_at: None,
             lyrics: Loadable::NotLoaded,
             lyrics_extras: Default::default(),
-            lyrics_own_file: false,
             lyrics_other_timing: false,
+            lyrics_answers: Default::default(),
+            lyrics_unreachable: Vec::new(),
+            lyrics_query: None,
             lyrics_request: 0,
+            lyrics_asked_all: None,
             lyrics_following: true,
             lyrics_line_shown: None,
             show_devices: false,
@@ -3825,27 +3849,39 @@ impl App {
                     id,
                     uri,
                     result,
-                    own_file,
+                    answers,
+                    unreachable,
                 } => {
                     if self.lyrics_request == id && self.lyrics_uri.as_deref() == Some(uri.as_str())
                     {
-                        use crate::lyrics_plus::{Answer, Extras};
-                        self.lyrics_own_file = own_file;
-                        self.lyrics_other_timing = matches!(result, Ok(Answer::OtherTiming));
-                        self.lyrics_extras = match &result {
-                            Ok(Answer::Found(found)) => Extras::of(found),
-                            _ => Default::default(),
-                        };
-                        self.lyrics = match result {
-                            Ok(Answer::Found(found)) => Loadable::Loaded(Some(found.lyrics)),
-                            Ok(Answer::OtherTiming | Answer::Nothing) => Loadable::Loaded(None),
-                            Err(error) => self.lyrics_failed(error, Instant::now()),
-                        };
+                        self.lyrics_answers = answers;
+                        self.lyrics_unreachable = unreachable;
+                        match result {
+                            Ok(answer) => self.show_lyrics(answer),
+                            Err(error) => {
+                                self.show_no_lyrics_yet();
+                                self.lyrics = self.lyrics_failed(error, Instant::now());
+                            }
+                        }
                     }
                 }
-                Event::LyricsFile { uri, result } => match result {
+                Event::LyricsFile {
+                    uri,
+                    loaded,
+                    result,
+                } => match result {
                     Ok(()) => {
+                        // A file is loaded to be seen, over a source chosen
+                        // before it, and a removed one cannot stay chosen.
+                        use crate::lyrics_plus::Source;
+                        let plus = &mut self.settings.lyrics_plus;
+                        if loaded || plus.wish(&uri).pick == Some(Source::Local) {
+                            plus.set_track_source(&uri, None);
+                            self.settings_dirty = true;
+                        }
                         if self.lyrics_uri.as_deref() == Some(uri.as_str()) {
+                            self.lyrics_answers.forget(Source::Local);
+                            self.lyrics_answers.own_file = loaded;
                             self.refresh_lyrics();
                         }
                     }
@@ -4397,6 +4433,14 @@ impl App {
                                 self.request_lyrics();
                             }
                         }
+                    }
+                    // Spotify's own lyrics are the ones to have, and until now
+                    // there was no session to ask for them through.
+                    let spotify = crate::lyrics_plus::Source::Spotify;
+                    if matches!(self.lyrics, Loadable::Loaded(_))
+                        && !self.lyrics_answers.heard(spotify)
+                    {
+                        self.refresh_lyrics();
                     }
                 }
                 self.replay_queued_play();
@@ -5482,7 +5526,8 @@ impl App {
         self.request_lyrics();
     }
 
-    /// Forgets the lyrics on show and asks again, for a view that is open.
+    /// Chooses the song's lyrics again, for a view that is open. What the
+    /// sources have said so far still holds.
     fn refresh_lyrics(&mut self) {
         self.lyrics = Loadable::NotLoaded;
         // An answer still on its way is to the question as it was.
@@ -5494,50 +5539,123 @@ impl App {
         }
     }
 
+    /// Puts an answer on show. The one that is there already stays as the
+    /// reader left it.
+    fn show_lyrics(&mut self, answer: crate::lyrics_plus::Answer) {
+        use crate::lyrics_plus::{Answer, Extras};
+        self.lyrics_other_timing = answer == Answer::OtherTiming;
+        let (lyrics, extras) = match answer {
+            Answer::Found(found) => {
+                let extras = Extras::of(&found);
+                (Some(found.lyrics), extras)
+            }
+            Answer::OtherTiming | Answer::Nothing => (None, Extras::default()),
+        };
+        self.lyrics_extras = extras;
+        if !matches!(&self.lyrics, Loadable::Loaded(shown) if *shown == lyrics) {
+            // Other lines, so the view has to find its place again.
+            self.lyrics_line_shown = None;
+            self.lyrics = Loadable::Loaded(lyrics);
+        }
+    }
+
+    /// Clears what is on show while there is nothing to put in its place.
+    fn show_no_lyrics_yet(&mut self) {
+        self.lyrics = Loadable::Loading;
+        self.lyrics_line_shown = None;
+        self.lyrics_extras = Default::default();
+        self.lyrics_other_timing = false;
+    }
+
     /// Asks for the playing track's lyrics unless they are here or on the
     /// way. Podcasts have no lyrics to ask for.
     pub fn request_lyrics(&mut self) {
+        use crate::lyrics_plus::{Answer, Source, Step};
         let Some(now) = self.now_playing() else {
             return;
         };
-        if self.lyrics_uri.as_deref() == Some(now.uri.as_str())
-            && !matches!(self.lyrics, Loadable::NotLoaded | Loadable::Failed(_))
-        {
+        let same = self.lyrics_uri.as_deref() == Some(now.uri.as_str());
+        if same && !matches!(self.lyrics, Loadable::NotLoaded | Loadable::Failed(_)) {
             return;
         }
-        if self.lyrics_uri.as_deref() != Some(now.uri.as_str()) {
+        let query = lyrics_query(&now);
+        if !same {
             self.lyrics_retries = 0;
             self.lyrics_retry_at = None;
+            let told_apart = !query.title.is_empty() && query.duration_ms > 0;
+            if told_apart && self.lyrics_query.as_ref() == Some(&query) {
+                // The same recording under another URI, as when it moves to
+                // another device. Only files go by the URI.
+                self.lyrics_answers.forget(Source::Local);
+                self.lyrics_answers.own_file = false;
+            } else {
+                self.lyrics_answers = Default::default();
+            }
+            self.lyrics_unreachable.clear();
         }
         self.lyrics_uri = Some(now.uri.clone());
+        self.lyrics_query = Some(query);
         self.lyrics_following = true;
         self.lyrics_line_shown = None;
-        self.lyrics_extras = Default::default();
-        self.lyrics_own_file = false;
-        self.lyrics_other_timing = false;
         self.lyrics_request += 1;
-        if now.is_episode || self.offline {
-            self.lyrics = Loadable::Loaded(None);
+        if now.is_episode {
+            self.show_lyrics(Answer::Nothing);
             return;
         }
-        self.lyrics = Loadable::Loading;
+        let wish = self.settings.lyrics_plus.wish(&now.uri);
+        match self.lyrics_answers.next(&wish) {
+            Step::Settled(answer) => self.show_lyrics(answer),
+            Step::Ask(_, so_far) => {
+                match so_far {
+                    Some(found) => self.show_lyrics(Answer::Found(found)),
+                    None if self.offline => self.show_lyrics(Answer::Nothing),
+                    None => self.show_no_lyrics_yet(),
+                }
+                self.ask_for_lyrics(&now, false);
+            }
+        }
+    }
+
+    /// Whether some sources have said nothing about the playing song yet, and
+    /// nobody has asked all of them since the lyrics were last chosen.
+    pub fn lyrics_sources_unheard(&self) -> bool {
+        let Some(uri) = &self.lyrics_uri else {
+            return false;
+        };
+        let wish = self.settings.lyrics_plus.wish(uri);
+        self.lyrics_asked_all != Some(self.lyrics_request)
+            && wish
+                .order
+                .iter()
+                .any(|source| !self.lyrics_answers.heard(*source))
+    }
+
+    /// Asks every source that has said nothing yet, for the list that shows
+    /// what each of them has.
+    fn ask_every_lyrics_source(&mut self) {
+        let Some(now) = self.now_playing().filter(|now| !now.is_episode) else {
+            return;
+        };
+        if self.lyrics_uri.as_deref() == Some(now.uri.as_str()) && self.lyrics_sources_unheard() {
+            self.lyrics_request += 1;
+            self.lyrics_asked_all = Some(self.lyrics_request);
+            self.ask_for_lyrics(&now, true);
+        }
+    }
+
+    fn ask_for_lyrics(&mut self, now: &NowPlaying, every_source: bool) {
+        if self.offline {
+            return;
+        }
         let local_file = self.local_file(&now.uri).map(std::path::Path::to_path_buf);
         self.backend.send(Command::Lyrics(Box::new(LyricsRequest {
             id: self.lyrics_request,
-            uri: now.uri,
-            query: crate::lyrics::Query {
-                artist: now
-                    .artists
-                    .first()
-                    .map(|artist| artist.name.clone())
-                    .unwrap_or_default(),
-                title: now.title,
-                album: now.album_name,
-                duration_ms: now.duration_ms,
-            },
+            uri: now.uri.clone(),
+            query: lyrics_query(now),
             local_file,
-            sources: self.settings.lyrics_plus.order(),
-            mode: self.settings.lyrics_plus.mode,
+            wish: self.settings.lyrics_plus.wish(&now.uri),
+            answers: self.lyrics_answers.clone(),
+            every_source,
         })));
     }
 
@@ -16893,6 +17011,7 @@ impl App {
             }
             Action::PauseLyricsFollow => self.lyrics_following = false,
             Action::RefreshLyrics => self.refresh_lyrics(),
+            Action::AskEveryLyricsSource => self.ask_every_lyrics_source(),
             Action::LoadLyricsFile => {
                 if let Some(now) = self.now_playing() {
                     use crate::lyrics_plus::text::{Text, text};
@@ -22286,41 +22405,113 @@ mod tests {
         app.backend.shutdown();
     }
 
-    /// Only the latest request's answer counts. One asked before the mode
-    /// changed would show timed lines where karaoke was chosen.
-    #[test]
-    fn a_change_of_mode_forgets_the_answer_on_its_way() {
-        use crate::lyrics_plus::{Answer, Extras, Found, Mode, Source};
-        const URI: &str = "spotify:track:a";
+    /// An app that plays a song with the lyrics panel open, and asks nobody.
+    fn app_with_lyrics(uri: &str) -> App {
         let mut app = headless_app();
         app.backend.set_offline(true);
-        let ctx = egui::Context::default();
         app.local.track = Some(crate::player::LocalTrack {
-            uri: URI.into(),
+            uri: uri.into(),
+            title: "Song".into(),
+            duration_ms: 200_000,
             ..Default::default()
         });
         app.local.playback = Playback::Playing;
         app.show_lyrics_panel = true;
+        app
+    }
+
+    /// What the sources have for that song: Spotify timed lines, LRCLIB the
+    /// same ones, and nobody karaoke.
+    fn lines_from_two_sources() -> crate::lyrics_plus::Answers {
+        use crate::lyrics_plus::{Answers, Found, Source};
+        let mut answers = Answers::default();
+        for source in Source::ALL {
+            let has_lines = matches!(source, Source::Spotify | Source::Lrclib);
+            let lyrics = crate::lyrics::from_text("[00:01.00] A test line").unwrap();
+            answers.hear(source, has_lines.then(|| Found::new(source, lyrics)));
+        }
+        answers
+    }
+
+    fn lyrics_event(
+        app: &App,
+        id: u64,
+        result: Result<crate::lyrics_plus::Answer, String>,
+        answers: crate::lyrics_plus::Answers,
+    ) -> Vec<Event> {
+        vec![Event::Lyrics {
+            id,
+            uri: app.lyrics_uri.clone().unwrap(),
+            result,
+            answers,
+            unreachable: Vec::new(),
+        }]
+    }
+
+    /// Going to Karaoke and back once left Auto with another service's lines.
+    /// What the sources said is kept, so every choice comes at once, without
+    /// asking anybody, and is the same each time.
+    #[test]
+    fn another_mode_or_source_is_chosen_from_what_is_known() {
+        use crate::lyrics_plus::{Answer, Mode, Source};
+        const URI: &str = "spotify:track:a";
+        let mut app = app_with_lyrics(URI);
+        let ctx = egui::Context::default();
         app.request_lyrics();
-        let answer = |id, result| {
-            vec![Event::Lyrics {
-                id,
-                uri: URI.into(),
-                result,
-                own_file: false,
-            }]
-        };
+        assert!(matches!(app.lyrics, Loadable::Loading));
+        let known = lines_from_two_sources();
+        let result = Ok(Answer::Found(crate::lyrics_plus::Found::new(
+            Source::Spotify,
+            crate::lyrics::from_text("[00:01.00] A test line").unwrap(),
+        )));
+        let events = lyrics_event(&app, app.lyrics_request, result, known);
+        app.handle_backend_events(events);
+
+        for _ in 0..2 {
+            for (mode, source) in [
+                (Mode::Auto, Some(Source::Spotify)),
+                (Mode::Karaoke, None),
+                (Mode::Synced, Some(Source::Spotify)),
+            ] {
+                app.settings.lyrics_plus.mode = mode;
+                app.apply(Action::RefreshLyrics, &ctx);
+                assert!(matches!(app.lyrics, Loadable::Loaded(_)), "{mode:?}");
+                assert_eq!(app.lyrics_extras.source, source, "{mode:?}");
+                assert_eq!(app.lyrics_other_timing, source.is_none(), "{mode:?}");
+            }
+        }
+        app.settings.lyrics_plus.mode = Mode::Auto;
+        for pick in [Some(Source::Lrclib), None, Some(Source::Spotify)] {
+            app.settings.lyrics_plus.set_track_source(URI, pick);
+            app.apply(Action::RefreshLyrics, &ctx);
+            let source = pick.or(Some(Source::Spotify));
+            assert_eq!(app.lyrics_extras.source, source, "{pick:?}");
+        }
+        assert!(!app.lyrics_sources_unheard(), "all of them have answered");
+        app.backend.shutdown();
+    }
+
+    /// Only the latest request's answer counts. One asked before the mode
+    /// changed would show timed lines where karaoke was chosen.
+    #[test]
+    fn a_change_of_mode_forgets_the_answer_on_its_way() {
+        use crate::lyrics_plus::{Answer, Answers, Extras, Found, Mode, Source};
+        let mut app = app_with_lyrics("spotify:track:a");
+        let ctx = egui::Context::default();
+        app.request_lyrics();
         let timed = || {
             let lyrics = crate::lyrics::from_text("[00:01.00] A test line").unwrap();
             Ok(Answer::Found(Found::new(Source::Spotify, lyrics)))
         };
+        let event = |app: &App, id, result| lyrics_event(app, id, result, Answers::default());
 
         let in_auto = app.lyrics_request;
         app.settings.lyrics_plus.mode = Mode::Karaoke;
         app.apply(Action::RefreshLyrics, &ctx);
-        app.handle_backend_events(answer(in_auto, timed()));
+        app.handle_backend_events(event(&app, in_auto, timed()));
         assert!(matches!(app.lyrics, Loadable::Loading), "asked in Auto");
-        app.handle_backend_events(answer(app.lyrics_request, Ok(Answer::OtherTiming)));
+        let latest = app.lyrics_request;
+        app.handle_backend_events(event(&app, latest, Ok(Answer::OtherTiming)));
         assert!(matches!(app.lyrics, Loadable::Loaded(None)));
         assert!(app.lyrics_other_timing);
         assert_eq!(app.lyrics_extras, Extras::default());
@@ -22328,7 +22519,8 @@ mod tests {
         app.settings.lyrics_plus.mode = Mode::Auto;
         app.apply(Action::RefreshLyrics, &ctx);
         assert!(!app.lyrics_other_timing, "a new question");
-        app.handle_backend_events(answer(app.lyrics_request, timed()));
+        let latest = app.lyrics_request;
+        app.handle_backend_events(event(&app, latest, timed()));
         assert!(matches!(&app.lyrics, Loadable::Loaded(Some(found)) if found.synced));
         assert_eq!(app.lyrics_extras.source, Some(Source::Spotify));
 
@@ -22337,8 +22529,134 @@ mod tests {
         let late = app.lyrics_request;
         app.show_lyrics_panel = false;
         app.apply(Action::RefreshLyrics, &ctx);
-        app.handle_backend_events(answer(late, timed()));
+        app.handle_backend_events(event(&app, late, timed()));
         assert!(matches!(app.lyrics, Loadable::NotLoaded));
+        app.backend.shutdown();
+    }
+
+    /// Lines shown while others are asked for karaoke stay where the reader
+    /// is, and karaoke in their place starts over at the line being sung.
+    #[test]
+    fn better_lyrics_take_over_and_the_same_ones_stay_put() {
+        use crate::lyrics_plus::{Answer, Answers, Found, Source};
+        let mut app = app_with_lyrics("spotify:track:a");
+        app.request_lyrics();
+        let id = app.lyrics_request;
+        let shown = crate::model::LyricsPosition::Line(Some(0));
+        let found = |source, text: &str| {
+            Ok(Answer::Found(Found::new(
+                source,
+                crate::lyrics::from_text(text).unwrap(),
+            )))
+        };
+        let lines = "[00:01.00] A test line";
+        for _ in 0..2 {
+            let event = lyrics_event(&app, id, found(Source::Spotify, lines), Answers::default());
+            app.handle_backend_events(event);
+            assert!(matches!(app.lyrics, Loadable::Loaded(Some(_))));
+            app.lyrics_line_shown.get_or_insert(shown);
+        }
+        assert_eq!(app.lyrics_line_shown, Some(shown), "nothing changed");
+        let words = "[00:01.00]<00:01.00>A test <00:01.50>line";
+        let event = lyrics_event(&app, id, found(Source::Lrcred, words), Answers::default());
+        app.handle_backend_events(event);
+        assert_eq!(app.lyrics_extras.source, Some(Source::Lrcred));
+        assert_eq!(app.lyrics_line_shown, None);
+        app.backend.shutdown();
+    }
+
+    /// Lyrics asked for before Spotify's session was up came from elsewhere.
+    /// Once it is, Spotify is asked too, and they stay on show meanwhile.
+    #[test]
+    fn a_session_that_comes_late_is_asked_for_spotifys_lyrics() {
+        use crate::lyrics_plus::Source;
+        let mut app = app_with_lyrics("spotify:track:a");
+        app.request_lyrics();
+        app.lyrics_answers = lines_from_two_sources();
+        app.lyrics_answers.forget(Source::Spotify);
+        app.apply(Action::RefreshLyrics, &egui::Context::default());
+        assert_eq!(app.lyrics_extras.source, Some(Source::Lrclib));
+        let before = app.lyrics_request;
+        let ready = || LocalPlayback::Ready {
+            device_id: "here".into(),
+        };
+        app.local_ready = false;
+        app.handle_playback(ready());
+        assert!(app.lyrics_request > before, "asked again");
+        assert_eq!(app.lyrics_extras.source, Some(Source::Lrclib));
+
+        // Not a second time, once Spotify has answered.
+        app.lyrics_answers.hear(Source::Spotify, None);
+        app.local_ready = false;
+        let before = app.lyrics_request;
+        app.handle_playback(ready());
+        assert_eq!(app.lyrics_request, before);
+        app.backend.shutdown();
+    }
+
+    /// Another device may play the same recording under another URI.
+    #[test]
+    fn the_same_song_under_another_uri_keeps_its_answers() {
+        use crate::lyrics_plus::Source;
+        let mut app = app_with_lyrics("spotify:track:a");
+        app.request_lyrics();
+        app.lyrics_answers = lines_from_two_sources();
+        app.lyrics_answers.own_file = true;
+        app.local.track.as_mut().unwrap().uri = "spotify:track:b".into();
+        app.request_lyrics();
+        assert_eq!(app.lyrics_uri.as_deref(), Some("spotify:track:b"));
+        assert!(app.lyrics_answers.heard(Source::Spotify));
+        assert!(!app.lyrics_answers.heard(Source::Local), "files go by URI");
+        assert!(!app.lyrics_answers.own_file);
+        assert_eq!(app.lyrics_extras.source, Some(Source::Spotify));
+
+        // Another song, and then one after another that nothing is known of,
+        // which is no reason to take them for the same.
+        for (uri, title) in [("c", "Another"), ("d", ""), ("e", "")] {
+            let track = app.local.track.as_mut().unwrap();
+            track.title = title.into();
+            track.uri = format!("spotify:track:{uri}");
+            app.request_lyrics();
+            assert!(!app.lyrics_answers.heard(Source::Spotify), "{uri}");
+            assert!(matches!(app.lyrics, Loadable::Loading), "{uri}");
+            app.lyrics_answers = lines_from_two_sources();
+        }
+        app.backend.shutdown();
+    }
+
+    /// A file is loaded to be seen, and a removed one cannot stay chosen.
+    #[test]
+    fn loading_and_removing_a_file_changes_the_chosen_source() {
+        use crate::lyrics_plus::Source;
+        const URI: &str = "spotify:track:a";
+        let mut app = app_with_lyrics(URI);
+        app.request_lyrics();
+        app.lyrics_answers = lines_from_two_sources();
+        let changed = |loaded| {
+            vec![Event::LyricsFile {
+                uri: URI.into(),
+                loaded,
+                result: Ok(()),
+            }]
+        };
+        let pick = |app: &App| app.settings.lyrics_plus.wish(URI).pick;
+        app.settings
+            .lyrics_plus
+            .set_track_source(URI, Some(Source::Spotify));
+        app.handle_backend_events(changed(true));
+        assert_eq!(pick(&app), None);
+        assert!(app.lyrics_answers.own_file);
+        assert!(!app.lyrics_answers.heard(Source::Local), "to be read again");
+
+        for (chosen, after) in [
+            (Source::Local, None),
+            (Source::Lrclib, Some(Source::Lrclib)),
+        ] {
+            app.settings.lyrics_plus.set_track_source(URI, Some(chosen));
+            app.handle_backend_events(changed(false));
+            assert_eq!(pick(&app), after);
+            assert!(!app.lyrics_answers.own_file);
+        }
         app.backend.shutdown();
     }
 

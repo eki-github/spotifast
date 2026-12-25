@@ -5,7 +5,7 @@ use egui::{Align, Color32, FontId, Layout, Rect, Ui};
 
 use crate::app::App;
 use crate::lyrics_plus::text::{self, Text};
-use crate::lyrics_plus::{DELAY_STEP_MS, Extras, LyricsPlusSettings, Mode};
+use crate::lyrics_plus::{DELAY_STEP_MS, Extras, Kind, LyricsPlusSettings, Mode, Source};
 use crate::model::Action;
 use crate::theme::{self, Icon, Palette};
 
@@ -48,8 +48,9 @@ pub(super) fn options_button(app: &mut App, ui: &mut Ui, palette: &Palette) {
 pub(super) fn options(app: &mut App, ui: &mut fastframe_ui::MenuUi<'_>) {
     let locale = app.locale;
     let say = |name| text::text(locale, name);
-    if let Some(source) = app.lyrics_extras.source {
-        ui.label(say(Text::From).replace("{source}", text::source(locale, source)));
+    let playing = app.now_playing().filter(|now| !now.is_episode);
+    if let Some(now) = &playing {
+        sources(app, ui, &now.uri);
         ui.separator();
     }
     let current = app.settings.lyrics_plus.mode;
@@ -90,32 +91,99 @@ pub(super) fn options(app: &mut App, ui: &mut fastframe_ui::MenuUi<'_>) {
             app.actions.push(Action::SettingsChanged);
         }
     }
-    let Some(now) = app.now_playing().filter(|now| !now.is_episode) else {
+    let Some(now) = playing else {
         return;
     };
     ui.separator();
-    let delay = app.settings.lyrics_plus.track_delay(&now.uri);
-    let delay_text = format!("{}: {}", say(Text::TrackDelay), delay_label(delay));
-    ui.submenu(fastframe_ui::MenuItem::new(delay_text), |ui| {
-        for (name, to) in [
-            (Text::Later, delay + DELAY_STEP_MS),
-            (Text::Earlier, delay - DELAY_STEP_MS),
-            (Text::Reset, 0),
-        ] {
-            // The menu stays open: finding the right delay takes a few.
-            let item = fastframe_ui::MenuItem::new(say(name)).keep_open();
-            if ui.add(item).clicked() {
-                app.settings.lyrics_plus.set_track_delay(&now.uri, to);
-                app.actions.push(Action::SettingsChanged);
+    // Each source times the song its own way, so there is a delay to set
+    // only for the lyrics on show.
+    if let Some(source) = app.lyrics_extras.source {
+        let delay = app.settings.lyrics_plus.track_delay(&now.uri, Some(source));
+        let delay_text = format!("{}: {}", say(Text::TrackDelay), delay_label(delay));
+        ui.submenu(fastframe_ui::MenuItem::new(delay_text), |ui| {
+            for (name, to) in [
+                (Text::Later, delay + DELAY_STEP_MS),
+                (Text::Earlier, delay - DELAY_STEP_MS),
+                (Text::Reset, 0),
+            ] {
+                // The menu stays open: finding the right delay takes a few.
+                let item = fastframe_ui::MenuItem::new(say(name)).keep_open();
+                if ui.add(item).clicked() {
+                    app.settings
+                        .lyrics_plus
+                        .set_track_delay(&now.uri, source, to);
+                    app.actions.push(Action::SettingsChanged);
+                }
             }
-        }
-    });
-    ui.separator();
+        });
+        ui.separator();
+    }
     if ui.item(say(Text::LoadFile)).clicked() {
         app.actions.push(Action::LoadLyricsFile);
     }
-    if app.lyrics_own_file && ui.item(say(Text::ForgetFile)).clicked() {
+    if app.lyrics_answers.own_file && ui.item(say(Text::ForgetFile)).clicked() {
         app.actions.push(Action::ForgetLyricsFile);
+    }
+}
+
+/// Where the lyrics come from. It opens the list of all the sources and what
+/// each of them has for the song at `uri`; a click on one shows its lyrics
+/// whenever this song plays, and `Automatic` leaves it to the mode again.
+fn sources(app: &mut App, ui: &mut fastframe_ui::MenuUi<'_>, uri: &str) {
+    let locale = app.locale;
+    let say = |name| text::text(locale, name);
+    let label = match app.lyrics_extras.source {
+        Some(source) => say(Text::From).replace("{source}", text::source(locale, source)),
+        None => say(Text::ChooseSource).to_owned(),
+    };
+    let wish = app.settings.lyrics_plus.wish(uri);
+    let mut picked = None;
+    let list = ui.submenu(fastframe_ui::MenuItem::new(label), |ui| {
+        let automatic = fastframe_ui::MenuItem::new(say(Text::Automatic));
+        if ui.add(automatic.checked(wish.pick.is_none())).clicked() {
+            picked = Some(None);
+        }
+        ui.separator();
+        for source in wish.order.iter().copied() {
+            let kind = app.lyrics_answers.kind(source);
+            // Few songs come with a file, and the others need not say so.
+            if source == Source::Local && !matches!(kind, Some(Some(_))) {
+                continue;
+            }
+            let (has, usable) = match kind {
+                Some(Some(kind)) => (say(kind_name(kind)), wish.mode.shows(kind)),
+                Some(None) => (say(Text::HasNothing), false),
+                None if app.lyrics_unreachable.contains(&source) => (say(Text::NotReached), true),
+                None => ("\u{2026}", true),
+            };
+            let name = text::source(locale, source);
+            let item = fastframe_ui::MenuItem::new(name)
+                .shortcut_text(has)
+                .accessibility_label(format!("{name}, {has}"))
+                .checked(wish.pick == Some(source))
+                .disabled(!usable);
+            if ui.add(item).clicked() && usable {
+                picked = Some(Some(source));
+            }
+        }
+    });
+    // The list is open: find out what the rest of them have.
+    if list.inner.is_some() && app.lyrics_sources_unheard() {
+        app.actions.push(Action::AskEveryLyricsSource);
+    }
+    if let Some(pick) = picked.filter(|pick| *pick != wish.pick) {
+        app.settings.lyrics_plus.set_track_source(uri, pick);
+        app.actions.push(Action::SettingsChanged);
+        app.actions.push(Action::RefreshLyrics);
+    }
+}
+
+fn kind_name(kind: Kind) -> Text {
+    match kind {
+        Kind::Words => Text::HasKaraoke,
+        Kind::Lines => Text::HasLines,
+        Kind::Plain => Text::HasPlain,
+        Kind::Instrumental => Text::HasNoWords,
     }
 }
 

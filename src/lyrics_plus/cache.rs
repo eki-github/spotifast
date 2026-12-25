@@ -10,8 +10,9 @@ use serde::{Deserialize, Serialize};
 use super::{Found, Source};
 use crate::lyrics::{CACHE_LIFETIME, NONE_LIFETIME, Query, cache_key, older_than};
 
-/// The shape of a cached answer; another one is asked for again.
-const VERSION: u32 = 1;
+/// The shape of a cached answer, and how it was looked for. One of another
+/// version is asked for again.
+const VERSION: u32 = 2;
 
 #[derive(Serialize, Deserialize)]
 struct Cached {

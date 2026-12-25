@@ -1100,8 +1100,8 @@ pub enum Command {
 }
 
 pub struct LyricsRequest {
-    /// Comes back with the answer: one to an earlier request was asked in
-    /// another mode, or of other sources.
+    /// Comes back with the answer, so that one to an earlier request, for
+    /// another choice, is ignored.
     pub id: u64,
     /// The track the answer is for, so a stale one is ignored.
     pub uri: String,
@@ -1109,9 +1109,12 @@ pub struct LyricsRequest {
     /// The local file a `spotify:local:` track plays from, whose own
     /// lyrics come before LRCLIB's.
     pub local_file: Option<std::path::PathBuf>,
-    /// Who to ask, in order.
-    pub sources: Vec<crate::lyrics_plus::Source>,
-    pub mode: crate::lyrics_plus::Mode,
+    pub wish: crate::lyrics_plus::Wish,
+    /// What is known of the song already, which nobody is asked again.
+    pub answers: crate::lyrics_plus::Answers,
+    /// Ask every source, for the list that shows what each of them has, and
+    /// not only those that could change the choice.
+    pub every_source: bool,
 }
 
 pub enum Event {
@@ -1212,18 +1215,22 @@ pub enum Event {
         manual: bool,
         result: Result<Option<crate::updates::Release>, String>,
     },
-    /// What the lyrics sources had for a track.
+    /// What the lyrics sources have for a track, so far or in the end.
     Lyrics {
         /// The request's own.
         id: u64,
         uri: String,
+        /// What to show of it.
         result: Result<crate::lyrics_plus::Answer, String>,
-        /// The listener loaded a lyrics file for this song.
-        own_file: bool,
+        answers: crate::lyrics_plus::Answers,
+        /// The sources that could not be asked.
+        unreachable: Vec<crate::lyrics_plus::Source>,
     },
     /// A lyrics file was loaded or removed for a song, or could not be.
     LyricsFile {
         uri: String,
+        /// There is a file for the song now.
+        loaded: bool,
         result: Result<(), String>,
     },
     /// The account's playlist tree, folders and all, and which of its
@@ -2735,14 +2742,14 @@ impl Worker {
                     });
                 }
                 Command::LoadLyricsFile { uri, selected } => {
-                    self.change_lyrics_file(uri, move |dir, uri| async move {
+                    self.change_lyrics_file(uri, true, move |dir, uri| async move {
                         let file = selected.await?.path().to_path_buf();
                         let load = move || crate::lyrics_plus::local::load(&dir, &uri, &file);
                         Some(tokio::task::spawn_blocking(load).await)
                     });
                 }
                 Command::ForgetLyricsFile(uri) => {
-                    self.change_lyrics_file(uri, move |dir, uri| async move {
+                    self.change_lyrics_file(uri, false, move |dir, uri| async move {
                         let forget = move || crate::lyrics_plus::local::forget(&dir, &uri);
                         Some(tokio::task::spawn_blocking(forget).await)
                     });
@@ -5384,21 +5391,35 @@ impl Worker {
         };
         let engine = self.engine.clone();
         tokio::spawn(async move {
-            let own_file = crate::lyrics_plus::local::exists(&places.own, &request.uri);
-            let result = find_lyrics(http, engine, &places, &request).await;
-            let _ = events.send(Event::Lyrics {
-                id: request.id,
-                uri: request.uri,
-                result,
-                own_file,
-            });
-            waker.wake();
+            let mut request = request;
+            request.answers.own_file = crate::lyrics_plus::local::exists(&places.own, &request.uri);
+            let ask = |source| -> LyricsAnswer<'_> {
+                Box::pin(ask_for_lyrics(
+                    source,
+                    &http,
+                    engine.clone(),
+                    &places,
+                    &request,
+                ))
+            };
+            find_lyrics(&request, ask, |result, answers, unreachable| {
+                let _ = events.send(Event::Lyrics {
+                    id: request.id,
+                    uri: request.uri.clone(),
+                    result,
+                    answers: answers.clone(),
+                    unreachable,
+                });
+                waker.wake();
+            })
+            .await;
         });
     }
 
-    /// Runs `change` on the lyrics file kept for `uri` and says how it went.
-    /// `None` from it is a cancelled dialog, which changes nothing.
-    fn change_lyrics_file<F, R>(&self, uri: String, change: F)
+    /// Runs `change` on the lyrics file kept for `uri` and says how it went,
+    /// and whether there is a file after it. `None` from it is a cancelled
+    /// dialog, which changes nothing.
+    fn change_lyrics_file<F, R>(&self, uri: String, loaded: bool, change: F)
     where
         F: FnOnce(std::path::PathBuf, String) -> R + Send + 'static,
         R: std::future::Future<Output = Option<Result<anyhow::Result<()>, tokio::task::JoinError>>>
@@ -5414,7 +5435,11 @@ impl Worker {
                 Some(Ok(result)) => result.map_err(|error| format!("{error:#}")),
                 Some(Err(error)) => Err(error.to_string()),
             };
-            let _ = events.send(Event::LyricsFile { uri, result });
+            let _ = events.send(Event::LyricsFile {
+                uri,
+                loaded,
+                result,
+            });
             waker.wake();
         });
     }
@@ -7218,133 +7243,193 @@ struct LyricsPlaces {
     cache: std::path::PathBuf,
 }
 
-/// Asks the request's sources in order until one fits its mode, and gives
-/// the best answer there was.
-///
-/// Spotify's lyrics need a signed-in session and fail quietly without one.
-async fn find_lyrics(
-    http: Result<reqwest::Client, String>,
+/// One source's answer on its way: what it has, `None` for a song it does
+/// not know, or why it could not be asked.
+type LyricsAnswer<'a> =
+    futures_util::future::BoxFuture<'a, anyhow::Result<Option<crate::lyrics_plus::Found>>>;
+
+/// How long a source may take before what there is so far goes on show.
+/// Answers from the cache are here before that, so nothing flickers.
+const LYRICS_PATIENCE: Duration = Duration::from_millis(250);
+
+/// `ask`s one source after another until the choice is settled, and `tell`s
+/// what to show: the best there is so far whenever a source takes its time,
+/// and the choice at the end.
+async fn find_lyrics<'a>(
+    request: &LyricsRequest,
+    ask: impl Fn(crate::lyrics_plus::Source) -> LyricsAnswer<'a>,
+    tell: impl Fn(
+        Result<crate::lyrics_plus::Answer, String>,
+        &crate::lyrics_plus::Answers,
+        Vec<crate::lyrics_plus::Source>,
+    ),
+) {
+    use crate::lyrics_plus::{Answer, Source, Step};
+    let mut answers = request.answers.clone();
+    let mut wish = request.wish.clone();
+    let mut failed: Vec<(Source, String)> = Vec::new();
+    let unreachable =
+        |failed: &[(Source, String)]| failed.iter().map(|(source, _)| *source).collect();
+    let answer = loop {
+        let (source, so_far) = match answers.next(&wish) {
+            Step::Ask(source, so_far) => (source, so_far.map(Answer::Found)),
+            Step::Settled(answer) => {
+                let unheard = |source: &&Source| request.every_source && !answers.heard(**source);
+                match wish.order.iter().find(unheard) {
+                    Some(source) => (*source, Some(answer)),
+                    None => break answer,
+                }
+            }
+        };
+        let mut asked = ask(source);
+        let said = match tokio::time::timeout(LYRICS_PATIENCE, &mut asked).await {
+            Ok(said) => said,
+            Err(_) => {
+                if let Some(so_far) = so_far {
+                    tell(Ok(so_far), &answers, unreachable(&failed));
+                }
+                asked.await
+            }
+        };
+        match said {
+            Ok(found) => answers.hear(source, found),
+            Err(error) => {
+                log::info!("no lyrics from {}: {error:#}", source.name());
+                failed.push((source, format!("{error:#}")));
+                // Out of reach, which says nothing about the song: the rest
+                // decide without it, and it is asked again next time.
+                wish.order.retain(|other| *other != source);
+            }
+        }
+    };
+    let known: Vec<String> = request
+        .wish
+        .order
+        .iter()
+        .map(|source| format!("{} {:?}", source.name(), answers.kind(*source)))
+        .collect();
+    let result = settle_lyrics(answer, &failed, &answers);
+    let shown = match &result {
+        Ok(Answer::Found(found)) => found.source.name(),
+        Ok(Answer::OtherTiming) => "none timed that way",
+        Ok(Answer::Nothing) => "none",
+        Err(_) => "an error",
+    };
+    // What they have and never a word of it, for a report of the wrong ones.
+    log::info!(
+        "lyrics for {} in {:?}, chosen {:?}: {} -> {shown}",
+        request.uri,
+        request.wish.mode,
+        request.wish.pick,
+        known.join(", ")
+    );
+    tell(result, &answers, unreachable(&failed));
+}
+
+/// What `source` has for the song `request` is about.
+async fn ask_for_lyrics(
+    source: crate::lyrics_plus::Source,
+    http: &Result<reqwest::Client, String>,
     engine: Option<Arc<Engine>>,
     places: &LyricsPlaces,
     request: &LyricsRequest,
-) -> Result<crate::lyrics_plus::Answer, String> {
-    use crate::lyrics_plus::{Choice, Found, Source, cache, local, lrcred, netease};
-    let mut choice = Choice::default();
-    let mut failed: Option<(Source, String)> = None;
-    let mut answered = false;
-    for source in request.sources.iter().copied() {
-        let plain = |found: Option<crate::lyrics::Lyrics>| found.map(|it| Found::new(source, it));
-        let answer = match (source, &http) {
-            (Source::Local, _) => {
-                let (dir, uri) = (places.own.clone(), request.uri.clone());
-                let file = request.local_file.clone();
-                let own = tokio::task::spawn_blocking(move || {
-                    local::read(&dir, &uri)
-                        .or_else(|| file.and_then(|file| crate::local_tags::lyrics(&file)))
-                });
-                Ok(plain(own.await.ok().flatten()))
-            }
-            (Source::Spotify, _) => Ok(plain(
-                spotify_lyrics(engine.clone(), &request.uri, &places.cache).await,
-            )),
-            (_, Err(error)) => Err(anyhow::anyhow!("{error}")),
-            (Source::Lrclib, Ok(http)) => crate::lyrics::fetch(http, &places.cache, &request.query)
-                .await
-                .map(plain),
-            (Source::Lrcred, Ok(http)) => {
-                cache::through(&places.cache, source, &request.query, async {
-                    lrcred::fetch(http, &request.query).await.map(plain)
-                })
-                .await
-            }
-            (Source::Netease, Ok(http)) => {
-                cache::through(
-                    &places.cache,
-                    source,
-                    &request.query,
-                    netease::fetch(http, &request.query),
-                )
-                .await
-            }
-        };
-        // No file says nothing about the song, and Spotify's silence may
-        // only mean that there is no session to ask it through.
-        answered |= answer.is_ok() && !matches!(source, Source::Local | Source::Spotify);
-        match answer {
-            Ok(Some(found)) => {
-                if choice.offer(request.mode, found) {
-                    break;
-                }
-            }
-            Ok(None) => {}
-            Err(error) => {
-                log::info!("no lyrics from {}: {error:#}", source.name());
-                if failed.is_none() || source == Source::Lrclib {
-                    failed = Some((source, format!("{error:#}")));
-                }
-            }
+) -> anyhow::Result<Option<crate::lyrics_plus::Found>> {
+    use crate::lyrics_plus::{Found, Source, cache, local, lrcred, netease};
+    let found = |lyrics: Option<crate::lyrics::Lyrics>| lyrics.map(|it| Found::new(source, it));
+    let http = || http.as_ref().map_err(|error| anyhow::anyhow!("{error}"));
+    let query = &request.query;
+    match source {
+        Source::Local => {
+            let (dir, uri) = (places.own.clone(), request.uri.clone());
+            let file = request.local_file.clone();
+            let own = tokio::task::spawn_blocking(move || {
+                local::read(&dir, &uri)
+                    .or_else(|| file.and_then(|file| crate::local_tags::lyrics(&file)))
+            });
+            Ok(found(own.await.ok().flatten()))
+        }
+        Source::Spotify => spotify_lyrics(engine, &request.uri, &places.cache)
+            .await
+            .map(found),
+        Source::Lrclib => crate::lyrics::fetch(http()?, &places.cache, query)
+            .await
+            .map(found),
+        Source::Lrcred => {
+            let http = http()?;
+            cache::through(&places.cache, source, query, async {
+                lrcred::fetch(http, query).await.map(found)
+            })
+            .await
+        }
+        Source::Netease => {
+            let ask = netease::fetch(http()?, query);
+            cache::through(&places.cache, source, query, ask).await
         }
     }
-    settle_lyrics(choice.into_answer(), failed, answered)
 }
 
-/// What the answers amount to once one of the sources `failed`.
+/// What `answer` amounts to when some sources `failed`.
 ///
-/// Without lyrics to show, a failure of LRCLIB, or of everybody who could
-/// have `answered`, is an error, so an outage never reads as "no lyrics" or
-/// "no karaoke". One of the smaller services failing while another answers
-/// is only logged.
+/// Without lyrics to show, a failure of LRCLIB, or of every service that was
+/// asked, is an error, so an outage never reads as "no lyrics" or "no
+/// karaoke". One of the smaller services failing while another answers is
+/// only logged, and so is Spotify, which needs a signed-in session.
 fn settle_lyrics(
     answer: crate::lyrics_plus::Answer,
-    failed: Option<(crate::lyrics_plus::Source, String)>,
-    answered: bool,
+    failed: &[(crate::lyrics_plus::Source, String)],
+    answers: &crate::lyrics_plus::Answers,
 ) -> Result<crate::lyrics_plus::Answer, String> {
     use crate::lyrics_plus::{Answer, Source};
-    match (answer, failed) {
-        (Answer::OtherTiming | Answer::Nothing, Some((source, error)))
-            if source == Source::Lrclib || !answered =>
-        {
-            Err(error)
-        }
-        (answer, _) => Ok(answer),
+    if matches!(answer, Answer::Found(_)) {
+        return Ok(answer);
+    }
+    let failure = |wanted: fn(Source) -> bool| failed.iter().find(|(source, _)| wanted(*source));
+    let answered = [Source::Lrclib, Source::Lrcred, Source::Netease]
+        .into_iter()
+        .any(|source| answers.heard(source));
+    let error = failure(|source| source == Source::Lrclib)
+        .or_else(|| failure(|source| source != Source::Spotify).filter(|_| !answered));
+    match error {
+        Some((_, error)) => Err(error.clone()),
+        None => Ok(answer),
     }
 }
 
 /// Spotify's transcription of the track, when the local session can ask for
-/// one. Answers are cached like LRCLIB's, "none" included; `None` falls
-/// back to LRCLIB.
+/// one. Answers are cached like LRCLIB's, "none" included. An error means
+/// that nobody could ask, and the track may well have lyrics.
 async fn spotify_lyrics(
     engine: Option<Arc<Engine>>,
     uri: &str,
     cache_dir: &std::path::Path,
-) -> Option<crate::lyrics::Lyrics> {
-    let id = uri.strip_prefix("spotify:track:")?;
+) -> anyhow::Result<Option<crate::lyrics::Lyrics>> {
+    let Some(id) = uri.strip_prefix("spotify:track:") else {
+        return Ok(None);
+    };
     // Answers from before the request named the cover are kept only for what
     // they found: nearly all their "none"s were the request's doing.
     let path = cache_dir.join(format!("spotify-v2-{id}.json"));
     let before = cache_dir.join(format!("spotify-{id}.json"));
     if let Some(cached) = crate::lyrics::cached(&path) {
-        return cached;
+        return Ok(cached);
     }
     if let Some(Some(found)) = crate::lyrics::cached(&before) {
-        return Some(found);
+        return Ok(Some(found));
     }
-    let found_before = || {
-        crate::lyrics::previously_found(&path).or_else(|| crate::lyrics::previously_found(&before))
+    let answer = match engine {
+        Some(engine) => engine.lyrics_json(uri).await,
+        None => Err(anyhow::anyhow!("no session to ask through")),
     };
-    let Some(engine) = engine else {
-        return found_before();
-    };
-    match engine.lyrics_json(uri).await {
+    match answer {
         Ok(json) => {
             let found = json.as_ref().and_then(crate::lyrics::from_spotify);
             crate::lyrics::store(&path, &found);
-            found
+            Ok(found)
         }
-        Err(error) => {
-            log::debug!("spotify lyrics unavailable: {error:#}");
-            found_before()
-        }
+        Err(error) => crate::lyrics::previously_found(&path)
+            .or_else(|| crate::lyrics::previously_found(&before))
+            .map(Some)
+            .ok_or(error),
     }
 }
 
@@ -11167,7 +11252,9 @@ mod tests {
             .unwrap();
         assert!(crate::lyrics::cached(&path).is_none());
         assert_eq!(
-            spotify_lyrics(None, "spotify:track:test", &root).await,
+            spotify_lyrics(None, "spotify:track:test", &root)
+                .await
+                .unwrap(),
             found
         );
         assert!(
@@ -11182,14 +11269,200 @@ mod tests {
         assert!(
             spotify_lyrics(None, "spotify:track:other", &root)
                 .await
-                .is_none()
+                .is_err(),
+            "nobody could ask, so it may have some"
         );
         std::fs::remove_dir_all(root).unwrap();
     }
 
+    fn lyrics_request(mode: crate::lyrics_plus::Mode) -> LyricsRequest {
+        let mut wish = crate::lyrics_plus::LyricsPlusSettings::default().wish("spotify:track:test");
+        wish.mode = mode;
+        LyricsRequest {
+            id: 1,
+            uri: "spotify:track:test".into(),
+            query: crate::lyrics::Query {
+                artist: "Artist".into(),
+                title: "Song".into(),
+                album: String::new(),
+                duration_ms: 0,
+            },
+            local_file: None,
+            wish,
+            answers: Default::default(),
+            every_source: false,
+        }
+    }
+
+    /// Made-up lines, with timed words when `words` says so.
+    fn made_up(source: crate::lyrics_plus::Source, words: bool) -> crate::lyrics_plus::Found {
+        let lines: String = (10..16)
+            .map(|at| {
+                if words {
+                    format!("[00:{at}]<00:{at}>Line <00:{at}.5>number {at}\n")
+                } else {
+                    format!("[00:{at}]Line number {at}\n")
+                }
+            })
+            .collect();
+        crate::lyrics_plus::Found::new(source, crate::lyrics::from_text(&lines).unwrap())
+    }
+
+    /// What was told to the app: whose lyrics to show, or why there are none,
+    /// and who could not be asked.
+    type Told = (
+        Result<crate::lyrics_plus::Source, String>,
+        Vec<crate::lyrics_plus::Source>,
+    );
+
+    /// Runs `request` with sources that answer what `has` says, each after so
+    /// many milliseconds. Returns what was told, and who was asked.
+    async fn asked_of(
+        request: &LyricsRequest,
+        has: impl Fn(
+            crate::lyrics_plus::Source,
+        ) -> (u64, Result<Option<crate::lyrics_plus::Found>, &'static str>),
+    ) -> (Vec<Told>, Vec<crate::lyrics_plus::Source>) {
+        use crate::lyrics_plus::Answer;
+        let asked = std::cell::RefCell::new(Vec::new());
+        let told = std::cell::RefCell::new(Vec::new());
+        let ask = |source| -> LyricsAnswer<'static> {
+            asked.borrow_mut().push(source);
+            let (after, answer) = has(source);
+            Box::pin(async move {
+                tokio::time::sleep(Duration::from_millis(after)).await;
+                answer.map_err(|error| anyhow::anyhow!(error))
+            })
+        };
+        find_lyrics(request, ask, |result, answers, unreachable| {
+            assert!(unreachable.iter().all(|source| !answers.heard(*source)));
+            let shown = match result {
+                Ok(Answer::Found(found)) => Ok(found.source),
+                Ok(other) => Err(format!("{other:?}")),
+                Err(error) => Err(error),
+            };
+            told.borrow_mut().push((shown, unreachable));
+        })
+        .await;
+        (told.into_inner(), asked.into_inner())
+    }
+
+    use crate::lyrics_plus::Source::{Local, Lrclib, Lrcred, Spotify};
+
+    /// Spotify's lines are on show at once, and karaoke takes their place
+    /// when somebody turns out to have it.
+    #[tokio::test(start_paused = true)]
+    async fn lyrics_are_shown_while_the_others_are_asked_for_karaoke() {
+        use crate::lyrics_plus::Mode;
+        let slow = |source| match source {
+            Spotify => (40, Ok(Some(made_up(source, false)))),
+            Lrclib => (3_000, Ok(None)),
+            Lrcred => (3_000, Ok(Some(made_up(source, true)))),
+            _ => (0, Ok(None)),
+        };
+        let auto = lyrics_request(Mode::Auto);
+        let (told, asked) = asked_of(&auto, slow).await;
+        assert_eq!(asked, [Local, Spotify, Lrclib, Lrcred]);
+        let shown: Vec<_> = told.into_iter().map(|(shown, _)| shown).collect();
+        assert_eq!(shown, [Ok(Spotify), Ok(Spotify), Ok(Lrcred)]);
+
+        // Straight from the cache there is nothing to bridge, and nothing
+        // that would flash by.
+        let cached = |source| (1, slow(source).1);
+        let (told, _) = asked_of(&auto, cached).await;
+        assert_eq!(told, [(Ok(Lrcred), vec![])]);
+
+        // Karaoke shows no lines while it waits.
+        let (told, _) = asked_of(&lyrics_request(Mode::Karaoke), slow).await;
+        assert_eq!(told, [(Ok(Lrcred), vec![])]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn nobody_is_asked_about_a_song_twice() {
+        use crate::lyrics_plus::{Mode, Step};
+        let has = |source| match source {
+            Spotify => (1, Ok(Some(made_up(source, false)))),
+            _ => (1, Ok(None)),
+        };
+        let mut request = lyrics_request(Mode::Auto);
+        request.answers.hear(Local, None);
+        request.answers.hear(Spotify, Some(made_up(Spotify, false)));
+        let (told, asked) = asked_of(&request, has).await;
+        assert_eq!(asked, [Lrclib, Lrcred]);
+        assert_eq!(told, [(Ok(Spotify), vec![])]);
+
+        // The list of sources wants to know about all of them, though the
+        // choice was settled without.
+        request.answers.hear(Lrclib, Some(made_up(Lrclib, true)));
+        assert!(matches!(
+            request.answers.next(&request.wish),
+            Step::Settled(_)
+        ));
+        assert_eq!(asked_of(&request, has).await.1, []);
+        request.every_source = true;
+        let (told, asked) = asked_of(&request, has).await;
+        assert_eq!(asked, [Lrcred]);
+        assert_eq!(told, [(Ok(Lrclib), vec![])]);
+    }
+
+    /// The source chosen for a song is asked first and alone, and when it is
+    /// out of reach the others stand in.
+    #[tokio::test(start_paused = true)]
+    async fn the_chosen_source_is_asked_first() {
+        use crate::lyrics_plus::Mode;
+        let mut request = lyrics_request(Mode::Auto);
+        request.wish.pick = Some(Lrcred);
+        let everybody = |source| (1, Ok(Some(made_up(source, source == Lrclib))));
+        let (told, asked) = asked_of(&request, everybody).await;
+        assert_eq!(asked, [Lrcred]);
+        assert_eq!(told, [(Ok(Lrcred), vec![])]);
+        let without = |source| match source {
+            Lrcred => (1, Err("down")),
+            Local => (1, Ok(None)),
+            _ => everybody(source),
+        };
+        let (told, asked) = asked_of(&request, without).await;
+        assert_eq!(asked, [Lrcred, Local, Spotify, Lrclib]);
+        assert_eq!(told, [(Ok(Lrclib), vec![Lrcred])]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_outage_never_reads_as_no_lyrics_or_no_karaoke() {
+        use crate::lyrics_plus::Mode;
+        // Who is down, whether Spotify has lines, and what is shown.
+        let outcome = async |mode, down: &[crate::lyrics_plus::Source], lines| {
+            let (mut told, _) = asked_of(&lyrics_request(mode), |source| match source {
+                _ if down.contains(&source) => (1, Err("down")),
+                Spotify if lines => (1, Ok(Some(made_up(source, false)))),
+                _ => (1, Ok(None)),
+            })
+            .await;
+            told.pop().unwrap().0
+        };
+        let down = Err("down".to_owned());
+        for lines in [false, true] {
+            assert_eq!(outcome(Mode::Karaoke, &[Lrclib], lines).await, down);
+            assert_eq!(outcome(Mode::Karaoke, &[Lrclib, Lrcred], lines).await, down);
+        }
+        // LRCLIB answered, so a smaller service may be down for good, and
+        // Spotify needs a session some never have.
+        let other = Err("OtherTiming".to_owned());
+        assert_eq!(outcome(Mode::Karaoke, &[Lrcred], true).await, other);
+        let nothing = Err("Nothing".to_owned());
+        assert_eq!(outcome(Mode::Auto, &[Lrcred], false).await, nothing);
+        assert_eq!(outcome(Mode::Auto, &[Spotify], false).await, nothing);
+        assert_eq!(outcome(Mode::Auto, &[Lrclib], false).await, down);
+        // Lyrics to show go over any outage.
+        assert_eq!(
+            outcome(Mode::Auto, &[Lrclib, Lrcred], true).await,
+            Ok(Spotify)
+        );
+    }
+
+    /// Without a network, what is on this computer still counts.
     #[tokio::test]
-    async fn lyrics_sources_are_asked_in_the_chosen_order() {
-        use crate::lyrics_plus::{Answer, LyricsPlusSettings, Mode, Source};
+    async fn files_and_cached_lyrics_need_no_network() {
+        use crate::lyrics_plus::{Answer, Mode};
         let root = std::env::temp_dir().join(format!("spotifast-sources-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let places = LyricsPlaces {
@@ -11197,87 +11470,42 @@ mod tests {
             cache: root.join("cache"),
         };
         std::fs::create_dir_all(&places.own).unwrap();
-        let uri = "spotify:track:test";
         let file = root.join("song.txt");
         std::fs::write(&file, "A plain line").unwrap();
-        crate::lyrics_plus::local::load(&places.own, uri, &file).unwrap();
+        let mut request = lyrics_request(Mode::Auto);
+        crate::lyrics_plus::local::load(&places.own, &request.uri, &file).unwrap();
         let timed = crate::lyrics::from_text("[00:01.00] A test line");
         crate::lyrics::store(&places.cache.join("spotify-v2-test.json"), &timed);
-        let ask = |sources: Vec<Source>, mode| {
-            let request = LyricsRequest {
-                id: 1,
-                uri: uri.into(),
-                query: crate::lyrics::Query {
-                    artist: "Artist".into(),
-                    title: "Song".into(),
-                    album: String::new(),
-                    duration_ms: 0,
-                },
-                local_file: None,
-                sources,
-                mode,
+        let http = Err("no network".to_owned());
+        let shown = async |request: &LyricsRequest| {
+            let last = std::cell::RefCell::new(None);
+            let ask = |source| -> LyricsAnswer<'_> {
+                Box::pin(ask_for_lyrics(source, &http, None, &places, request))
             };
-            let places = &places;
-            async move { find_lyrics(Err("no network".into()), None, places, &request).await }
+            find_lyrics(request, ask, |result, _, unreachable| {
+                last.replace(Some((result, unreachable)));
+            })
+            .await;
+            let (result, unreachable) = last.into_inner().unwrap();
+            let source = result.map(|answer| match answer {
+                Answer::Found(found) => Some(found.source),
+                Answer::OtherTiming | Answer::Nothing => None,
+            });
+            (source, unreachable)
         };
-        let own_first = LyricsPlusSettings::default().order();
-        let source = |answer: Result<Answer, String>| match answer.unwrap() {
-            Answer::Found(found) => Some(found.source),
-            Answer::OtherTiming | Answer::Nothing => None,
-        };
         assert_eq!(
-            source(ask(own_first.clone(), Mode::Auto).await),
-            Some(Source::Spotify),
-            "timed lyrics beat a plain file"
+            shown(&request).await,
+            (Ok(Some(Spotify)), vec![Lrclib, Lrcred])
         );
+        // The listener loaded the file, so in Auto it is the one to show.
+        request.answers.own_file = true;
+        assert_eq!(shown(&request).await, (Ok(Some(Local)), vec![]));
+        request.wish.mode = Mode::Karaoke;
         assert_eq!(
-            source(ask(own_first, Mode::Unsynced).await),
-            Some(Source::Local)
+            shown(&request).await,
+            (Err("no network".into()), vec![Lrclib, Lrcred])
         );
-        let only = |source| ask(vec![source], Mode::Auto);
-        assert_eq!(source(only(Source::Local).await), Some(Source::Local));
-        assert!(only(Source::Lrcred).await.is_err(), "nobody answered");
-        assert!(only(Source::Lrclib).await.is_err());
-        assert_eq!(ask(Vec::new(), Mode::Auto).await, Ok(Answer::Nothing));
-
-        // Karaoke shows neither the plain file nor Spotify's timed lines.
-        let here = vec![Source::Local, Source::Spotify];
-        assert_eq!(
-            ask(here.clone(), Mode::Karaoke).await,
-            Ok(Answer::OtherTiming)
-        );
-        assert_eq!(source(ask(here, Mode::Synced).await), Some(Source::Spotify));
-        assert_eq!(
-            ask(vec![Source::Local], Mode::Synced).await,
-            Ok(Answer::OtherTiming)
-        );
-        // The ones that could have karaoke were out of reach.
-        let all = LyricsPlusSettings::default().order();
-        assert!(ask(all, Mode::Karaoke).await.is_err());
         std::fs::remove_dir_all(&root).unwrap();
-    }
-
-    #[test]
-    fn an_outage_never_reads_as_no_karaoke() {
-        use crate::lyrics_plus::{Answer, Found, Source};
-        let failed = |source| Some((source, "down".to_owned()));
-        for nothing in [Answer::OtherTiming, Answer::Nothing] {
-            let settled = |failed, answered| settle_lyrics(nothing.clone(), failed, answered);
-            assert_eq!(settled(None, false), Ok(nothing.clone()));
-            assert_eq!(settled(None, true), Ok(nothing.clone()));
-            assert!(settled(failed(Source::Lrclib), true).is_err());
-            assert!(settled(failed(Source::Lrcred), false).is_err());
-            // LRCLIB answered, so a smaller service may be down for good.
-            assert_eq!(settled(failed(Source::Lrcred), true), Ok(nothing.clone()));
-        }
-        let found = Answer::Found(Found::new(
-            Source::Spotify,
-            crate::lyrics::from_text("A test line").unwrap(),
-        ));
-        assert_eq!(
-            settle_lyrics(found.clone(), failed(Source::Lrclib), false),
-            Ok(found)
-        );
     }
 
     /// Old "none"s stop counting, old finds keep working, and a new "none"
@@ -11293,7 +11521,9 @@ mod tests {
 
         crate::lyrics::store(&root.join("spotify-kept.json"), &found);
         assert_eq!(
-            spotify_lyrics(None, "spotify:track:kept", &root).await,
+            spotify_lyrics(None, "spotify:track:kept", &root)
+                .await
+                .unwrap(),
             found
         );
 
@@ -11303,7 +11533,7 @@ mod tests {
         assert!(
             spotify_lyrics(None, "spotify:track:gone", &root)
                 .await
-                .is_none()
+                .is_err()
         );
 
         let none = root.join("spotify-v2-none.json");

@@ -942,6 +942,26 @@ fn sample_found() -> crate::lyrics_plus::Found {
     }
 }
 
+/// Puts the test lines on show, with what every source has for the song.
+#[cfg(any(test, feature = "demo"))]
+fn show_sample_found(app: &mut App) {
+    use crate::lyrics_plus::{Extras, Found, Source};
+    let found = sample_found();
+    app.show_lyrics_panel = true;
+    app.lyrics_uri = app.now_playing().map(|now| now.uri);
+    app.lyrics_extras = Extras::of(&found);
+    app.lyrics = Loadable::Loaded(Some(found.lyrics.clone()));
+    let mut lines = found.lyrics.clone();
+    for line in &mut lines.lines {
+        line.words.clear();
+    }
+    app.lyrics_answers.hear(Source::Local, None);
+    app.lyrics_answers
+        .hear(Source::Spotify, Some(Found::new(Source::Spotify, lines)));
+    app.lyrics_answers.hear(Source::Lrclib, None);
+    app.lyrics_answers.hear(Source::Lrcred, Some(found));
+}
+
 /// Invented friends for `--demo-show friends`: one listening now, long
 /// titles in two scripts, and each kind of place a song plays from.
 #[cfg(feature = "demo")]
@@ -2068,10 +2088,7 @@ pub fn apply_flags(app: &mut App, page: Option<&str>, show: Option<&str>) {
             // Lyrics Plus: a reading and a translation under each line, in
             // the panel or drawn full screen in the window as it is.
             "lyrics-plus" | "lyrics-plus-view" | "lyrics-plus-center" => {
-                let found = sample_found();
-                app.lyrics_uri = app.now_playing().map(|now| now.uri);
-                app.lyrics_extras = crate::lyrics_plus::Extras::of(&found);
-                app.lyrics = Loadable::Loaded(Some(found.lyrics));
+                show_sample_found(app);
                 app.settings.lyrics_plus.romanization = true;
                 if surface == "lyrics-plus-center" {
                     app.settings.lyrics_plus.alignment = crate::lyrics_plus::Alignment::Center;
@@ -3303,6 +3320,78 @@ mod tests {
             );
             assert!(!app.show_queue_panel);
             app.backend.shutdown();
+        }
+    }
+
+    /// The row that says where the lyrics come from opens the list of all the
+    /// sources and what each has, and a click on one of them changes it.
+    #[test]
+    fn a_click_on_the_source_of_the_lyrics_changes_it() {
+        use crate::i18n::Locale;
+        use crate::lyrics_plus::text::{Text, text};
+        use crate::lyrics_plus::{Mode, Source};
+        use egui::accesskit::{Action as AccessibleAction, Role};
+        for locale in [Locale::English, Locale::Polish] {
+            for fullscreen in [false, true] {
+                let what = format!("{locale:?} {fullscreen}");
+                let (ctx, mut app) = accessible_app(&format!("lyrics-source-{fullscreen}"));
+                app.locale = locale;
+                show_sample_found(&mut app);
+                app.settings.lyrics_plus.mode = Mode::Auto;
+                app.lyrics_fullscreen = fullscreen.then_some(false);
+                let uri = app.lyrics_uri.clone().unwrap();
+                let say = |name| text(locale, name);
+                let from = |source: Source| say(Text::From).replace("{source}", source.name());
+                let click = |app: &mut App, label: &str| {
+                    let tree = accessible_frame(&ctx, app, vec![]);
+                    let node = accessible_node(&tree, label, Role::Button);
+                    let click = accessible_action(node, AccessibleAction::Click, None);
+                    accessible_frame(&ctx, app, vec![click]);
+                    accessible_frame(&ctx, app, vec![])
+                };
+                let has = |source: Source, has| format!("{}, {}", source.name(), say(has));
+                let disabled = |tree: &egui::accesskit::TreeUpdate, label: &str| {
+                    let node = accessible_node(tree, label, Role::Button);
+                    let node = tree.nodes.iter().find(|(id, _)| *id == node).unwrap();
+                    node.1.is_disabled()
+                };
+
+                assert_eq!(app.lyrics_extras.source, Some(Source::Lrcred), "{what}");
+                click(&mut app, say(Text::Options));
+                let list = click(&mut app, &from(Source::Lrcred));
+                assert!(
+                    disabled(&list, &has(Source::Lrclib, Text::HasNothing)),
+                    "{what}"
+                );
+                assert!(!disabled(&list, &has(Source::Lrcred, Text::HasKaraoke)));
+                accessible_node(&list, say(Text::Automatic), Role::Button);
+
+                click(&mut app, &has(Source::Spotify, Text::HasLines));
+                assert_eq!(app.lyrics_extras.source, Some(Source::Spotify), "{what}");
+                assert_eq!(
+                    app.settings.lyrics_plus.wish(&uri).pick,
+                    Some(Source::Spotify)
+                );
+
+                // The menu names the new source, and Automatic undoes it.
+                click(&mut app, say(Text::Options));
+                click(&mut app, &from(Source::Spotify));
+                click(&mut app, say(Text::Automatic));
+                assert_eq!(app.lyrics_extras.source, Some(Source::Lrcred), "{what}");
+                assert_eq!(app.settings.lyrics_plus.wish(&uri).pick, None);
+
+                // Karaoke cannot show Spotify's lines, so they are no choice.
+                app.settings.lyrics_plus.mode = Mode::Karaoke;
+                app.actions.push(Action::RefreshLyrics);
+                accessible_frame(&ctx, &mut app, vec![]);
+                click(&mut app, say(Text::Options));
+                let list = click(&mut app, &from(Source::Lrcred));
+                assert!(
+                    disabled(&list, &has(Source::Spotify, Text::HasLines)),
+                    "{what}"
+                );
+                app.backend.shutdown();
+            }
         }
     }
 

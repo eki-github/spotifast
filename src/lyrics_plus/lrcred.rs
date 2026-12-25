@@ -34,14 +34,13 @@ pub async fn fetch(http: &reqwest::Client, query: &Query) -> Result<Option<Lyric
 }
 
 async fn fetch_from(http: &reqwest::Client, api: &str, query: &Query) -> Result<Option<Lyrics>> {
-    let words = format!("{} {}", clean_title(&query.title), query.artist);
-    let mut search = reqwest::Url::parse(&format!("{api}/search.json"))?;
-    search.query_pairs_mut().append_pair("q", words.trim());
-    let Some(answer) = get(http, search).await? else {
-        return Ok(None);
-    };
-    let answer: Answer = serde_json::from_str(&answer).context("unexpected answer from lrc.red")?;
-    let Some(hit) = pick(&answer.hits, query) else {
+    let title = clean_title(&query.title);
+    let mut hit = search(http, api, &title, query).await?;
+    let bare = without_brackets(&title);
+    if hit.is_none() && bare != title {
+        hit = search(http, api, &bare, query).await?;
+    }
+    let Some(hit) = hit else {
         return Ok(None);
     };
     let mut file = reqwest::Url::parse(api)?;
@@ -52,6 +51,47 @@ async fn fetch_from(http: &reqwest::Client, api: &str, query: &Query) -> Result<
     match get(http, file).await? {
         Some(text) => super::lyricsfile::parse(&text),
         None => Ok(None),
+    }
+}
+
+/// The playing recording, filed under `title`.
+async fn search(
+    http: &reqwest::Client,
+    api: &str,
+    title: &str,
+    query: &Query,
+) -> Result<Option<Hit>> {
+    let mut url = reqwest::Url::parse(&format!("{api}/search.json"))?;
+    let words = format!("{title} {}", query.artist);
+    url.query_pairs_mut().append_pair("q", words.trim());
+    let Some(answer) = get(http, url).await? else {
+        return Ok(None);
+    };
+    let answer: Answer = serde_json::from_str(&answer).context("unexpected answer from lrc.red")?;
+    Ok(pick(&answer.hits, title, query).cloned())
+}
+
+/// `title` without what it has in brackets. What a player calls "Song (So
+/// They Say)" can be plain "Song" to a lyrics service.
+fn without_brackets(title: &str) -> String {
+    let mut depth = 0_usize;
+    let bare: String = title
+        .chars()
+        .filter(|c| {
+            let inside = depth > 0 || matches!(c, '(' | '[');
+            match c {
+                '(' | '[' => depth += 1,
+                ')' | ']' => depth = depth.saturating_sub(1),
+                _ => {}
+            }
+            !inside
+        })
+        .collect();
+    let bare = bare.split_whitespace().collect::<Vec<_>>().join(" ");
+    if bare.is_empty() {
+        title.to_owned()
+    } else {
+        bare
     }
 }
 
@@ -79,10 +119,9 @@ async fn get(http: &reqwest::Client, url: reqwest::Url) -> Result<Option<String>
     ))
 }
 
-/// The search result that is the playing recording: the same title by the
+/// The search result that is the playing recording: called `title` and by the
 /// same artist, then the same album, then the closest length.
-fn pick<'a>(hits: &'a [Hit], query: &Query) -> Option<&'a Hit> {
-    let title = clean_title(&query.title);
+fn pick<'a>(hits: &'a [Hit], title: &str, query: &Query) -> Option<&'a Hit> {
     let artist = clean_artist(&query.artist);
     let length = f64::from(query.duration_ms) / 1000.0;
     let drift = |hit: &Hit| match hit.duration {
@@ -91,7 +130,7 @@ fn pick<'a>(hits: &'a [Hit], query: &Query) -> Option<&'a Hit> {
     };
     hits.iter()
         .filter(|hit| !hit.isrc.is_empty())
-        .filter(|hit| same_name(&clean_title(&hit.title), &title))
+        .filter(|hit| same_name(&clean_title(&hit.title), title))
         .filter(|hit| loose_match(&hit.artist, &artist))
         .filter(|hit| drift(hit) <= MAX_DRIFT_SECS)
         .min_by(|a, b| {
@@ -139,9 +178,10 @@ mod tests {
             hit("D", "Song", "Artist", "Live", 120.0),
             hit("E", "Song", "Artist, Guest", "Album", 122.0),
         ];
-        assert_eq!(pick(&hits, &query()).unwrap().isrc, "E");
-        assert_eq!(pick(&hits[..4], &query()).unwrap().isrc, "D");
-        assert!(pick(&hits[..3], &query()).is_none());
+        let pick = |hits| pick(hits, "Song", &query()).map(|hit| hit.isrc.as_str());
+        assert_eq!(pick(&hits), Some("E"));
+        assert_eq!(pick(&hits[..4]), Some("D"));
+        assert_eq!(pick(&hits[..3]), None);
     }
 
     #[tokio::test]
@@ -157,6 +197,51 @@ mod tests {
         let paths = server.await.unwrap();
         assert_eq!(paths[0], "/search.json?q=Song+Artist");
         assert_eq!(paths[1], "/s/XXABC0000001.lyricsfile.yaml");
+    }
+
+    /// The rest of a title may be missing here, but only a title without any
+    /// brackets stands in for it: others name another part or version.
+    #[tokio::test]
+    async fn a_title_is_looked_for_without_its_brackets_as_well() {
+        let query = Query {
+            title: "Song (So They Say)".into(),
+            ..query()
+        };
+        let hits = |titles: &[&str]| {
+            let hits: Vec<String> = titles
+                .iter()
+                .map(|title| {
+                    format!(
+                        r#"{{"isrc":"{}","title":"{title}","artist":"Artist","duration":121}}"#,
+                        title.len()
+                    )
+                })
+                .collect();
+            ok(&format!(r#"{{"hits":[{}]}}"#, hits.join(",")))
+        };
+        let file = "version: \"1.0\"\nmetadata: {title: Song, artist: Artist}\nlines:\n- text: A test line\n  start_ms: 1000\n";
+        let http = crate::http::plain_builder().no_proxy().build().unwrap();
+        let others = ["Song (Part Two)", "Songs"];
+        let (api, server) = serve(vec![
+            hits(&others),
+            hits(&["Song (Part Two)", "Song"]),
+            ok(file),
+        ])
+        .await;
+        assert!(fetch_from(&http, &api, &query).await.unwrap().is_some());
+        let paths = server.await.unwrap();
+        assert_eq!(paths[1], "/search.json?q=Song+Artist");
+        assert_eq!(paths[2], "/s/4.lyricsfile.yaml");
+
+        let (api, _) = serve(vec![hits(&others), hits(&others)]).await;
+        assert_eq!(fetch_from(&http, &api, &query).await.unwrap(), None);
+        for (title, bare) in [
+            ("Song", "Song"),
+            ("Song [A (nested) one] goes on", "Song goes on"),
+            ("(Only) [brackets]", "(Only) [brackets]"),
+        ] {
+            assert_eq!(without_brackets(title), bare);
+        }
     }
 
     #[tokio::test]

@@ -6,18 +6,22 @@
 //! runtime and HTTP client as the rest of the app.
 
 pub mod cache;
+pub mod choice;
 pub mod local;
 pub mod lrcred;
 pub mod lyricsfile;
 pub mod netease;
 pub mod romanize;
 pub mod text;
+pub mod timing;
 
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::lyrics::{Line, Lyrics};
+use crate::lyrics::Lyrics;
+pub use choice::{Answer, Answers, Step, Wish};
+pub use timing::Kind;
 
 /// Where lyrics come from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -76,7 +80,7 @@ pub struct SourceChoice {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Mode {
-    /// The first source with timed lyrics, else the first with any.
+    /// Karaoke where there is any, else timed lines, else any words.
     #[default]
     Auto,
     /// Only lyrics that time their words. Nothing else stands in for them.
@@ -109,52 +113,6 @@ impl Mode {
         }
         lyrics
     }
-
-    /// How `lyrics` fit this mode.
-    fn fit(self, lyrics: &Lyrics) -> Fit {
-        match self {
-            // An instrumental is a full answer: there is nothing to time.
-            _ if lyrics.instrumental => Fit::Full,
-            Self::Unsynced => Fit::Full,
-            Self::Auto | Self::Synced if lyrics.synced => Fit::Full,
-            Self::Karaoke if times_words(lyrics) => Fit::Full,
-            // Auto alone makes do with less.
-            Self::Auto => Fit::Fair,
-            Self::Karaoke | Self::Synced => Fit::Other,
-        }
-    }
-}
-
-/// How lyrics fit a mode, the worst first.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-enum Fit {
-    /// Not timed the way the mode shows, so it shows none of them.
-    Other,
-    /// They will do if nobody has better.
-    Fair,
-    /// Nobody else needs to be asked.
-    Full,
-}
-
-/// Whether `lyrics` time their words, line after line. A file may time the
-/// words of a few lines only, or put one stamp before a whole line, which
-/// says no more than the line's own time does. Neither is karaoke.
-fn times_words(lyrics: &Lyrics) -> bool {
-    let stamps = |line: &Line| {
-        (0..line.words.len())
-            .filter(|index| !line.word(*index).is_empty())
-            .count()
-    };
-    let (mut worded, mut whole) = (0, 0);
-    for line in &lyrics.lines {
-        if stamps(line) > 1 {
-            worded += 1;
-        } else if line.text.split_whitespace().nth(1).is_some() {
-            // A line of a single word is timed by its own stamp already.
-            whole += 1;
-        }
-    }
-    worded > 0 && worded >= whole
 }
 
 /// Where the lines sit across the view.
@@ -185,8 +143,10 @@ pub const FONT_PERCENT: std::ops::RangeInclusive<u32> = 60..=200;
 pub const MAX_DELAY_MS: i32 = 10_000;
 /// What one press of the delay buttons moves.
 pub const DELAY_STEP_MS: i32 = 100;
-/// How many songs keep a delay of their own.
-const MAX_TRACK_DELAYS: usize = 2_000;
+/// How many songs keep a delay, or a source, of their own.
+const MAX_TRACKS: usize = 2_000;
+/// The revision that put Spotify ahead of the other services.
+const SPOTIFY_FIRST: u32 = 1;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -202,9 +162,16 @@ pub struct LyricsPlusSettings {
     pub font_percent: u32,
     /// Moves every song's lyrics later (positive) or earlier (negative).
     pub delay_ms: i32,
-    /// The same for single songs, by URI, on top of `delay_ms`.
+    /// The same for single songs, on top of `delay_ms`, by the song's URI
+    /// and the source of its lyrics. An older file has the URI alone.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub track_delays: BTreeMap<String, i32>,
+    /// The source chosen for single songs, by URI, over the best one.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub track_sources: BTreeMap<String, Source>,
+    /// The last one-time change this file has had; none in an older file.
+    #[serde(default)]
+    revision: u32,
 }
 
 impl Default for LyricsPlusSettings {
@@ -227,13 +194,17 @@ impl Default for LyricsPlusSettings {
             font_percent: 100,
             delay_ms: 0,
             track_delays: BTreeMap::new(),
+            track_sources: BTreeMap::new(),
+            revision: SPOTIFY_FIRST,
         }
     }
 }
 
 impl LyricsPlusSettings {
     /// Repairs what a hand-edited or older file may hold: a source listed
-    /// twice or not at all, and numbers out of range.
+    /// twice or not at all, and numbers out of range. An older file also
+    /// gets Spotify ahead of the other services, once: its lyrics are timed
+    /// to the very recording that plays. Moved after that, it stays put.
     pub fn repair(&mut self) {
         let mut seen = Vec::new();
         self.sources.retain(|choice| {
@@ -244,6 +215,18 @@ impl LyricsPlusSettings {
         for choice in Self::default().sources {
             if !seen.contains(&choice.source) {
                 self.sources.push(choice);
+            }
+        }
+        if self.revision < SPOTIFY_FIRST {
+            self.revision = SPOTIFY_FIRST;
+            let place = |source| self.sources.iter().position(|it| it.source == source);
+            let services = self
+                .sources
+                .iter()
+                .position(|it| it.source != Source::Local);
+            if let (Some(from), Some(to)) = (place(Source::Spotify), services) {
+                let spotify = self.sources.remove(from);
+                self.sources.insert(to, spotify);
             }
         }
         self.font_percent = self
@@ -279,39 +262,78 @@ impl LyricsPlusSettings {
         }
     }
 
-    pub fn track_delay(&self, uri: &str) -> i32 {
-        self.track_delays.get(uri).copied().unwrap_or(0)
-    }
-
-    /// Sets a song's own delay; none at all when it is zero.
-    pub fn set_track_delay(&mut self, uri: &str, delay_ms: i32) {
-        let delay_ms = delay_ms.clamp(-MAX_DELAY_MS, MAX_DELAY_MS);
-        if delay_ms == 0 {
-            self.track_delays.remove(uri);
-        } else if self.track_delays.contains_key(uri) || self.track_delays.len() < MAX_TRACK_DELAYS
-        {
-            self.track_delays.insert(uri.to_owned(), delay_ms);
+    /// How the lyrics of the song at `uri` are to be chosen.
+    pub fn wish(&self, uri: &str) -> Wish {
+        Wish {
+            order: self.order(),
+            mode: self.mode,
+            pick: self.track_sources.get(uri).copied(),
         }
     }
 
-    fn total_delay(&self, uri: &str) -> i64 {
-        i64::from(self.delay_ms) + i64::from(self.track_delay(uri))
+    /// Chooses a song's source, or leaves it to the mode again.
+    pub fn set_track_source(&mut self, uri: &str, source: Option<Source>) {
+        match source {
+            None => {
+                self.track_sources.remove(uri);
+            }
+            Some(source) => {
+                if self.track_sources.contains_key(uri) || self.track_sources.len() < MAX_TRACKS {
+                    self.track_sources.insert(uri.to_owned(), source);
+                }
+            }
+        }
     }
 
-    /// Where in the lyrics the song at `position_ms` is.
-    pub fn lyrics_position(&self, uri: &str, position_ms: u32) -> u32 {
-        (i64::from(position_ms) - self.total_delay(uri)).clamp(0, i64::from(u32::MAX)) as u32
+    /// A song's own delay with the lyrics of `source`. Every source times a
+    /// song its own way, so the delay one needs would spoil another.
+    pub fn track_delay(&self, uri: &str, source: Option<Source>) -> i32 {
+        source
+            .and_then(|source| self.track_delays.get(&delay_key(uri, source)))
+            .or_else(|| self.track_delays.get(uri))
+            .copied()
+            .unwrap_or(0)
+    }
+
+    /// Sets a song's own delay with the lyrics of `source`; none at all when
+    /// it is zero.
+    pub fn set_track_delay(&mut self, uri: &str, source: Source, delay_ms: i32) {
+        let delay_ms = delay_ms.clamp(-MAX_DELAY_MS, MAX_DELAY_MS);
+        // From before the sources had their own, for whichever it was.
+        self.track_delays.remove(uri);
+        let key = delay_key(uri, source);
+        if delay_ms == 0 {
+            self.track_delays.remove(&key);
+        } else if self.track_delays.contains_key(&key) || self.track_delays.len() < MAX_TRACKS {
+            self.track_delays.insert(key, delay_ms);
+        }
+    }
+
+    fn total_delay(&self, uri: &str, source: Option<Source>) -> i64 {
+        i64::from(self.delay_ms) + i64::from(self.track_delay(uri, source))
+    }
+
+    /// Where in the lyrics of `source` the song at `position_ms` is.
+    pub fn lyrics_position(&self, uri: &str, source: Option<Source>, position_ms: u32) -> u32 {
+        (i64::from(position_ms) - self.total_delay(uri, source)).clamp(0, i64::from(u32::MAX))
+            as u32
     }
 
     /// Where in the song the lyrics' `at_ms` is: a click on a line seeks
     /// there. The inverse of [`Self::lyrics_position`].
-    pub fn song_position(&self, uri: &str, at_ms: u32) -> u32 {
-        (i64::from(at_ms) + self.total_delay(uri)).clamp(0, i64::from(u32::MAX)) as u32
+    pub fn song_position(&self, uri: &str, source: Option<Source>, at_ms: u32) -> u32 {
+        (i64::from(at_ms) + self.total_delay(uri, source)).clamp(0, i64::from(u32::MAX)) as u32
     }
 
     pub fn font_scale(&self) -> f32 {
         self.font_percent as f32 / 100.0
     }
+}
+
+/// What a song's delay with the lyrics of one source is kept under. No URI
+/// has a space.
+fn delay_key(uri: &str, source: Source) -> String {
+    format!("{uri} {}", source.id())
 }
 
 /// Lyrics with where they came from and what else the source knew.
@@ -331,42 +353,6 @@ impl Found {
             source,
             lyrics,
             translation: Vec::new(),
-        }
-    }
-}
-
-/// What the sources had between them, for the mode they were asked in.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Answer {
-    Found(Found),
-    /// Somebody has the words, but nobody times them the way the mode shows.
-    OtherTiming,
-    Nothing,
-}
-
-/// Picks among the answers of the sources asked so far, in their order.
-#[derive(Default)]
-pub struct Choice {
-    best: Option<(Fit, Found)>,
-}
-
-impl Choice {
-    /// Takes the next source's answer. `true` when it fits `mode` fully, so
-    /// nobody else needs to be asked.
-    pub fn offer(&mut self, mode: Mode, found: Found) -> bool {
-        let fit = mode.fit(&found.lyrics);
-        // Strictly better: between equals the earlier source wins.
-        if self.best.as_ref().is_none_or(|(held, _)| fit > *held) {
-            self.best = Some((fit, found));
-        }
-        fit == Fit::Full
-    }
-
-    pub fn into_answer(self) -> Answer {
-        match self.best {
-            Some((Fit::Other, _)) => Answer::OtherTiming,
-            Some((_, found)) => Answer::Found(found),
-            None => Answer::Nothing,
         }
     }
 }
@@ -417,11 +403,7 @@ impl Extras {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::lyrics::{Word, from_text};
-
-    fn timed() -> Lyrics {
-        from_text("[00:01.00] A test line\n[00:02.00] Another one").unwrap()
-    }
+    use crate::lyrics::{Line, Word};
 
     fn worded() -> Lyrics {
         Lyrics {
@@ -444,90 +426,6 @@ mod tests {
         }
     }
 
-    fn plain() -> Lyrics {
-        from_text("A test line").unwrap()
-    }
-
-    /// Whose lyrics are shown, or why none are, and how many were asked.
-    fn chosen(mode: Mode, answers: Vec<(Source, Lyrics)>) -> (Result<Source, Answer>, usize) {
-        let mut choice = Choice::default();
-        let mut asked = 0;
-        for (source, lyrics) in answers {
-            asked += 1;
-            if choice.offer(mode, Found::new(source, lyrics)) {
-                break;
-            }
-        }
-        let shown = match choice.into_answer() {
-            Answer::Found(found) => Ok(found.source),
-            other => Err(other),
-        };
-        (shown, asked)
-    }
-
-    #[test]
-    fn auto_takes_the_first_timed_answer_and_asks_no_further() {
-        let answers = vec![
-            (Source::Spotify, plain()),
-            (Source::Lrclib, timed()),
-            (Source::Lrcred, worded()),
-        ];
-        assert_eq!(chosen(Mode::Auto, answers), (Ok(Source::Lrclib), 2));
-        assert_eq!(chosen(Mode::Auto, vec![]), (Err(Answer::Nothing), 0));
-    }
-
-    #[test]
-    fn auto_keeps_plain_words_when_nobody_times_them() {
-        let answers = vec![(Source::Spotify, plain()), (Source::Lrclib, plain())];
-        assert_eq!(chosen(Mode::Auto, answers), (Ok(Source::Spotify), 2));
-    }
-
-    #[test]
-    fn karaoke_and_synced_settle_for_nothing_else() {
-        let all = vec![
-            (Source::Local, plain()),
-            (Source::Spotify, timed()),
-            (Source::Lrcred, worded()),
-        ];
-        assert_eq!(chosen(Mode::Karaoke, all.clone()), (Ok(Source::Lrcred), 3));
-        assert_eq!(
-            chosen(Mode::Karaoke, all[..2].to_vec()),
-            (Err(Answer::OtherTiming), 2),
-            "lines alone are not karaoke"
-        );
-        assert_eq!(chosen(Mode::Synced, all.clone()), (Ok(Source::Spotify), 2));
-        assert_eq!(
-            chosen(Mode::Synced, all[..1].to_vec()),
-            (Err(Answer::OtherTiming), 1)
-        );
-        assert_eq!(chosen(Mode::Unsynced, all), (Ok(Source::Local), 1));
-        for mode in Mode::ALL {
-            assert_eq!(chosen(mode, vec![]), (Err(Answer::Nothing), 0));
-            let instrumental = Lyrics {
-                instrumental: true,
-                ..Lyrics::default()
-            };
-            let answers = vec![(Source::Lrclib, instrumental)];
-            assert_eq!(chosen(mode, answers), (Ok(Source::Lrclib), 1), "{mode:?}");
-        }
-    }
-
-    #[test]
-    fn a_few_stamps_do_not_make_karaoke() {
-        let karaoke = |text: &str| times_words(&from_text(text).unwrap());
-        assert!(karaoke("[00:01]<00:01>One <00:02>line\n[00:03]<00:03>Hey"));
-        assert!(!karaoke("[00:01]One line\n[00:03]Another line"));
-        // One stamp before the whole line, with or without one that ends it.
-        assert!(!karaoke(
-            "[00:01]<00:01>One line\n[00:03]<00:03>Another line"
-        ));
-        assert!(!karaoke("[00:01]<00:01>One line<00:02>"));
-        // One line in three, and two in three.
-        let (worded, whole) = ("[00:01]<00:01>One <00:02>line\n", "[00:03]Another line\n");
-        assert!(!karaoke(&format!("{worded}{whole}{whole}")));
-        assert!(karaoke(&format!("{worded}{worded}{whole}")));
-    }
-
     #[test]
     fn a_mode_shows_only_the_timing_it_names() {
         let lyrics = worded();
@@ -546,13 +444,74 @@ mod tests {
             delay_ms: 300,
             ..Default::default()
         };
-        settings.set_track_delay("spotify:track:a", -1_000);
-        assert_eq!(settings.lyrics_position("spotify:track:a", 5_000), 5_700);
-        assert_eq!(settings.song_position("spotify:track:a", 5_700), 5_000);
-        assert_eq!(settings.lyrics_position("spotify:track:b", 5_000), 4_700);
-        assert_eq!(settings.lyrics_position("spotify:track:b", 100), 0);
-        settings.set_track_delay("spotify:track:a", 0);
+        let (a, b) = ("spotify:track:a", "spotify:track:b");
+        let lrclib = Some(Source::Lrclib);
+        settings.set_track_delay(a, Source::Lrclib, -1_000);
+        assert_eq!(settings.lyrics_position(a, lrclib, 5_000), 5_700);
+        assert_eq!(settings.song_position(a, lrclib, 5_700), 5_000);
+        assert_eq!(settings.lyrics_position(b, lrclib, 5_000), 4_700);
+        assert_eq!(settings.lyrics_position(b, None, 100), 0);
+        // Spotify's lyrics of the same song need no such help.
+        assert_eq!(settings.track_delay(a, Some(Source::Spotify)), 0);
+        settings.set_track_delay(a, Source::Lrclib, 0);
         assert!(settings.track_delays.is_empty());
+    }
+
+    /// A delay from before each source had its own holds for all of them
+    /// until it is changed.
+    #[test]
+    fn an_older_delay_is_kept_until_it_is_set_again() {
+        let mut settings: LyricsPlusSettings =
+            serde_json::from_str(r#"{"track_delays":{"spotify:track:a":700}}"#).unwrap();
+        let delay = |settings: &LyricsPlusSettings, source| {
+            settings.track_delay("spotify:track:a", Some(source))
+        };
+        assert_eq!(delay(&settings, Source::Spotify), 700);
+        assert_eq!(delay(&settings, Source::Lrclib), 700);
+        settings.set_track_delay("spotify:track:a", Source::Lrclib, 800);
+        assert_eq!(delay(&settings, Source::Spotify), 0);
+        assert_eq!(delay(&settings, Source::Lrclib), 800);
+    }
+
+    #[test]
+    fn a_song_keeps_the_source_chosen_for_it() {
+        let mut settings = LyricsPlusSettings::default();
+        let pick = |settings: &LyricsPlusSettings, uri: &str| settings.wish(uri).pick;
+        settings.set_track_source("spotify:track:a", Some(Source::Lrcred));
+        let text = serde_json::to_string(&settings).unwrap();
+        settings = serde_json::from_str(&text).unwrap();
+        settings.repair();
+        assert_eq!(pick(&settings, "spotify:track:a"), Some(Source::Lrcred));
+        assert_eq!(pick(&settings, "spotify:track:b"), None);
+        assert_eq!(settings.wish("spotify:track:b").order, settings.order());
+        settings.set_track_source("spotify:track:a", None);
+        assert!(settings.track_sources.is_empty());
+    }
+
+    /// A file from before Spotify was preferred may have it further down.
+    /// It goes up once, and where it is moved after that is respected.
+    #[test]
+    fn spotify_goes_ahead_of_the_other_services_once() {
+        let mut settings: LyricsPlusSettings = serde_json::from_str(
+            r#"{"sources":[{"source":"local","on":true},{"source":"lrclib","on":true},
+                {"source":"lrcred","on":false},{"source":"spotify","on":true},
+                {"source":"netease","on":false}]}"#,
+        )
+        .unwrap();
+        let order = |settings: &LyricsPlusSettings| -> Vec<Source> {
+            settings.sources.iter().map(|it| it.source).collect()
+        };
+        settings.repair();
+        assert_eq!(order(&settings), Source::ALL);
+        assert!(!settings.sources[3].on, "what is off stays off");
+
+        settings.move_source(1, false);
+        let moved = order(&settings);
+        assert_eq!(moved[1..3], [Source::Lrclib, Source::Spotify]);
+        let text = serde_json::to_string(&settings).unwrap();
+        settings = serde_json::from_str(&text).unwrap();
+        settings.repair();
+        assert_eq!(order(&settings), moved);
     }
 
     #[test]
@@ -564,16 +523,16 @@ mod tests {
         .unwrap();
         settings.repair();
         let order: Vec<Source> = settings.sources.iter().map(|c| c.source).collect();
-        assert_eq!(order[..2], [Source::Lrcred, Source::Spotify]);
+        assert_eq!(order[..2], [Source::Spotify, Source::Lrcred]);
         assert_eq!(order.len(), Source::ALL.len());
-        assert!(settings.sources[0].on && !settings.sources[1].on);
+        assert!(!settings.sources[0].on && settings.sources[1].on);
         assert_eq!(settings.font_percent, 200);
         assert_eq!(settings.delay_ms, -MAX_DELAY_MS);
         settings.move_source(0, true);
         settings.move_source(4, false);
-        assert_eq!(settings.sources[0].source, Source::Lrcred);
-        settings.move_source(0, false);
         assert_eq!(settings.sources[0].source, Source::Spotify);
+        settings.move_source(0, false);
+        assert_eq!(settings.sources[0].source, Source::Lrcred);
     }
 
     #[test]

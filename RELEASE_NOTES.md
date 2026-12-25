@@ -1,7 +1,8 @@
 First build of Spotifast Lyrics Plus, based on Spotifast 0.18.1 beta 3.
 
-- Lyrics from a local file, Spotify, LRCLIB, lrc.red and Netease, in an order you choose.
-- Karaoke, synced and plain modes, each showing only what it names. Karaoke lights each word up right when it is sung.
+- Lyrics from a local file, Spotify, LRCLIB, lrc.red and Netease, in an order you choose, and another source for any song from the lyrics menu.
+- Auto prefers karaoke, then Spotify's synced lyrics. Karaoke, synced and plain modes show only what they name. Karaoke lights each word up right when it is sung.
+- Lyrics from other services are held against Spotify's line times, moved when they are late as a whole, and passed over when they drift.
 - Translation, romanization, and a delay per song.
 - Text size and alignment, in the panel and in full screen.
 

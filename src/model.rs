@@ -1583,8 +1583,11 @@ pub enum Action {
     FollowLyrics,
     PauseLyricsFollow,
     RetryLyrics,
-    /// Ask again for the playing song, after a change of sources or mode.
+    /// Choose the playing song's lyrics again, after a change of sources or
+    /// mode.
     RefreshLyrics,
+    /// Ask the sources that have said nothing about the playing song yet.
+    AskEveryLyricsSource,
     /// Pick a lyrics file for the playing song.
     LoadLyricsFile,
     /// Remove the lyrics file loaded for the playing song.
