@@ -7348,7 +7348,7 @@ async fn ask_for_lyrics(
             });
             Ok(found(own.await.ok().flatten()))
         }
-        Source::Spotify => spotify_lyrics(engine, &request.uri, &places.cache)
+        Source::Spotify => spotify_lyrics(engine, &request.uri, query.duration_ms, &places.cache)
             .await
             .map(found),
         Source::Lrclib => crate::lyrics::fetch(http()?, &places.cache, query)
@@ -7401,23 +7401,28 @@ fn settle_lyrics(
 async fn spotify_lyrics(
     engine: Option<Arc<Engine>>,
     uri: &str,
+    playing_ms: u32,
     cache_dir: &std::path::Path,
 ) -> anyhow::Result<Option<crate::lyrics::Lyrics>> {
     let Some(id) = uri.strip_prefix("spotify:track:") else {
         return Ok(None);
     };
-    // Answers from before the request named the cover are kept only for what
-    // they found: nearly all their "none"s were the request's doing.
-    let path = cache_dir.join(format!("spotify-v2-{id}.json"));
-    let before = cache_dir.join(format!("spotify-{id}.json"));
+    // Answers from before the request named the cover, and from before it
+    // was made for the release that plays, are kept only for what they
+    // found: many of their "none"s were the request's doing. Spotifast
+    // itself still writes the second kind, into the same directory.
+    let path = cache_dir.join(format!("spotify-v3-{id}.json"));
+    let before = ["spotify-v2", "spotify"].map(|name| cache_dir.join(format!("{name}-{id}.json")));
     if let Some(cached) = crate::lyrics::cached(&path) {
         return Ok(cached);
     }
-    if let Some(Some(found)) = crate::lyrics::cached(&before) {
-        return Ok(Some(found));
+    for before in &before {
+        if let Some(Some(found)) = crate::lyrics::cached(before) {
+            return Ok(Some(found));
+        }
     }
     let answer = match engine {
-        Some(engine) => engine.lyrics_json(uri).await,
+        Some(engine) => engine.lyrics_json(uri, playing_ms).await,
         None => Err(anyhow::anyhow!("no session to ask through")),
     };
     match answer {
@@ -7427,7 +7432,11 @@ async fn spotify_lyrics(
             Ok(found)
         }
         Err(error) => crate::lyrics::previously_found(&path)
-            .or_else(|| crate::lyrics::previously_found(&before))
+            .or_else(|| {
+                before
+                    .iter()
+                    .find_map(|before| crate::lyrics::previously_found(before))
+            })
             .map(Some)
             .ok_or(error),
     }
@@ -11252,7 +11261,7 @@ mod tests {
             .unwrap();
         assert!(crate::lyrics::cached(&path).is_none());
         assert_eq!(
-            spotify_lyrics(None, "spotify:track:test", &root)
+            spotify_lyrics(None, "spotify:track:test", 0, &root)
                 .await
                 .unwrap(),
             found
@@ -11267,7 +11276,7 @@ mod tests {
                 > Duration::from_secs(60 * 60 * 24 * 30)
         );
         assert!(
-            spotify_lyrics(None, "spotify:track:other", &root)
+            spotify_lyrics(None, "spotify:track:other", 0, &root)
                 .await
                 .is_err(),
             "nobody could ask, so it may have some"
@@ -11521,7 +11530,7 @@ mod tests {
 
         crate::lyrics::store(&root.join("spotify-kept.json"), &found);
         assert_eq!(
-            spotify_lyrics(None, "spotify:track:kept", &root)
+            spotify_lyrics(None, "spotify:track:kept", 0, &root)
                 .await
                 .unwrap(),
             found
@@ -11531,13 +11540,35 @@ mod tests {
         crate::lyrics::store(&old_none, &None);
         assert_eq!(crate::lyrics::cached(&old_none), Some(None), "as it was");
         assert!(
-            spotify_lyrics(None, "spotify:track:gone", &root)
+            spotify_lyrics(None, "spotify:track:gone", 0, &root)
                 .await
                 .is_err()
         );
 
-        let none = root.join("spotify-v2-none.json");
+        // Spotifast's own "none", which it did not ask for the release that
+        // plays, does not count either. What it found does.
+        crate::lyrics::store(&root.join("spotify-v2-gone.json"), &None);
+        assert!(
+            spotify_lyrics(None, "spotify:track:gone", 0, &root)
+                .await
+                .is_err()
+        );
+        crate::lyrics::store(&root.join("spotify-v2-gone.json"), &found);
+        assert_eq!(
+            spotify_lyrics(None, "spotify:track:gone", 0, &root)
+                .await
+                .unwrap(),
+            found
+        );
+
+        let none = root.join("spotify-v3-none.json");
         crate::lyrics::store(&none, &None);
+        assert_eq!(
+            spotify_lyrics(None, "spotify:track:none", 0, &root)
+                .await
+                .unwrap(),
+            None
+        );
         assert_eq!(crate::lyrics::cached(&none), Some(None), "fresh");
         let eight_days = std::time::SystemTime::now() - Duration::from_secs(60 * 60 * 24 * 8);
         std::fs::File::options()

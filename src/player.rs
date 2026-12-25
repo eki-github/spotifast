@@ -981,7 +981,17 @@ impl Engine {
 
     /// Spotify's own transcription of a track, as the raw JSON its clients
     /// read; `Ok(None)` when Spotify has none, an error when asking failed.
-    pub async fn lyrics_json(&self, track_uri: &str) -> Result<Option<serde_json::Value>> {
+    ///
+    /// Where a track is withheld, Spotify plays another release of it under
+    /// the same URI, and it is that release that has the lyrics. `playing_ms`
+    /// is the length of what plays, which tells the releases apart. With
+    /// other releases there and none of that length, the length may not be
+    /// known yet, so that is an error too, and nobody keeps it as "none".
+    pub async fn lyrics_json(
+        &self,
+        track_uri: &str,
+        playing_ms: u32,
+    ) -> Result<Option<serde_json::Value>> {
         let Some(id) = track_uri
             .rsplit(':')
             .next()
@@ -989,40 +999,82 @@ impl Engine {
         else {
             return Ok(None);
         };
-        let cover = self.album_cover(&id).await;
-        let endpoint = lyrics_endpoint(&id, cover.as_ref());
+        let track = match MetadataTrack::get(&self.session, &SpotifyUri::Track { id }).await {
+            Ok(track) => track,
+            // Without the cover the answer is 404 whatever Spotify has, so
+            // that one says nothing about the song.
+            Err(error) => {
+                let found = self.lyrics_of(&id, None).await?;
+                return match found {
+                    Some(json) => Ok(Some(json)),
+                    None => Err(anyhow!("spotify lyrics: no cover to ask with: {error}")),
+                };
+            }
+        };
+        if let Some(json) = self.lyrics_of(&id, album_cover(&track).as_ref()).await? {
+            return Ok(Some(json));
+        }
+        let mut releases = Vec::new();
+        for uri in track.alternatives.iter().take(LYRICS_RELEASES) {
+            let SpotifyUri::Track { id } = uri else {
+                continue;
+            };
+            let release = MetadataTrack::get(&self.session, uri)
+                .await
+                .map_err(|error| anyhow!("spotify lyrics: another release: {error}"))?;
+            let length = u32::try_from(release.duration).unwrap_or_default();
+            releases.push((*id, length, album_cover(&release)));
+        }
+        log::info!(
+            "spotify lyrics {track_uri}: {} ms in the catalogue, {playing_ms} ms playing, \
+             other releases {:?}",
+            track.duration,
+            releases.iter().map(|(_, ms, _)| *ms).collect::<Vec<_>>()
+        );
+        let lengths: Vec<u32> = releases.iter().map(|(_, ms, _)| *ms).collect();
+        let fit = releases_that_fit(&lengths, playing_ms);
+        if fit.is_empty() && !releases.is_empty() {
+            return Err(anyhow!(
+                "spotify lyrics: only for releases of other lengths"
+            ));
+        }
+        for index in fit {
+            let (id, _, cover) = &releases[index];
+            if let Some(json) = self.lyrics_of(id, cover.as_ref()).await? {
+                return Ok(Some(json));
+            }
+        }
+        Ok(None)
+    }
+
+    /// The lyrics of exactly the release `id`.
+    async fn lyrics_of(
+        &self,
+        id: &SpotifyId,
+        cover: Option<&FileId>,
+    ) -> Result<Option<serde_json::Value>> {
+        let endpoint = lyrics_endpoint(id, cover);
         let answer = self
             .session
             .spclient()
             .request_as_json(&reqwest::Method::GET, &endpoint, None, None)
             .await;
+        let track = id.to_base62();
         match answer {
             Ok(bytes) => {
                 let (json, outcome) = read_lyrics(&bytes);
-                log::info!("spotify lyrics {track_uri}: {outcome}");
+                log::info!("spotify lyrics {track}: {outcome}");
                 Ok(json)
             }
             // A redirect lands here too: librespot files it under not found,
             // and only the status in the error tells them apart.
             Err(error) if error.kind == ErrorKind::NotFound => {
-                log::info!("spotify lyrics {track_uri}: not found ({error})");
+                log::info!("spotify lyrics {track}: not found ({error})");
                 Ok(None)
             }
             Err(error) => {
-                log::info!("spotify lyrics {track_uri}: failed ({error})");
+                log::info!("spotify lyrics {track}: failed ({error})");
                 Err(anyhow!("spotify lyrics: {error}"))
-            }
-        }
-    }
-
-    /// The track's album cover, which the lyrics request names.
-    async fn album_cover(&self, id: &SpotifyId) -> Option<FileId> {
-        let uri = SpotifyUri::Track { id: *id };
-        match MetadataTrack::get(&self.session, &uri).await {
-            Ok(track) => track.album.covers.first().map(|cover| cover.id),
-            Err(error) => {
-                log::debug!("no cover to ask for lyrics with: {error}");
-                None
             }
         }
     }
@@ -1966,6 +2018,28 @@ fn decode_folder_name(encoded: &str) -> String {
         }
     }
     String::from_utf8_lossy(&out).into_owned()
+}
+
+/// How many other releases of a track are looked at for its lyrics.
+const LYRICS_RELEASES: usize = 8;
+
+/// How much longer or shorter than what plays a release may be for its line
+/// times to fit.
+pub const LYRICS_LENGTH_SLACK_MS: u32 = 1_500;
+
+/// Which of the releases, `lengths` milliseconds long, may be the one that
+/// plays for `playing_ms`, the likeliest first.
+fn releases_that_fit(lengths: &[u32], playing_ms: u32) -> Vec<usize> {
+    let mut fit: Vec<usize> = (0..lengths.len())
+        .filter(|index| lengths[*index].abs_diff(playing_ms) <= LYRICS_LENGTH_SLACK_MS)
+        .collect();
+    fit.sort_by_key(|index| lengths[*index].abs_diff(playing_ms));
+    fit
+}
+
+/// The track's album cover, which the lyrics request names.
+fn album_cover(track: &MetadataTrack) -> Option<FileId> {
+    track.album.covers.first().map(|cover| cover.id)
 }
 
 /// The request Spotify's own client makes for a track's lyrics, which names
@@ -3442,6 +3516,18 @@ mod tests {
         let (json, outcome) = read_lyrics(b"{\"message\":\"secret\"}");
         assert!(json.is_some(), "a body the caller still gets to read");
         assert_eq!(outcome, "no lines in the answer, 20 bytes");
+    }
+
+    /// "Jenny" as it was reported: 3:35 in the catalogue, while Spotify plays
+    /// a release of 3:31 under the same URI.
+    #[test]
+    fn lyrics_come_from_the_release_that_plays() {
+        assert_eq!(
+            super::releases_that_fit(&[215_280, 211_900, 180_000, 211_142], 211_142),
+            [3, 1]
+        );
+        assert!(super::releases_that_fit(&[215_280, 180_000], 211_142).is_empty());
+        assert!(super::releases_that_fit(&[], 211_142).is_empty());
     }
 
     /// The official client's request, cover included; librespot adds its

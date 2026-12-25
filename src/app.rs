@@ -1064,6 +1064,8 @@ pub struct App {
     pub lyrics_unreachable: Vec<crate::lyrics_plus::Source>,
     /// What the answers above are about, under whatever URI it plays.
     lyrics_query: Option<crate::lyrics::Query>,
+    /// The song was asked about again for the length that really plays.
+    lyrics_length_followed: bool,
     /// The latest lyrics request, the only one whose answer counts.
     lyrics_request: u64,
     /// The latest request that asked every source.
@@ -1912,6 +1914,7 @@ impl App {
             lyrics_answers: Default::default(),
             lyrics_unreachable: Vec::new(),
             lyrics_query: None,
+            lyrics_length_followed: false,
             lyrics_request: 0,
             lyrics_asked_all: None,
             lyrics_following: true,
@@ -5526,6 +5529,40 @@ impl App {
         self.request_lyrics();
     }
 
+    /// A song starts out with its length in the catalogue. When the player
+    /// then says another, Spotify plays another release of it, and what the
+    /// services were asked was about the wrong one. They are asked again, but
+    /// once: the two lengths may go on taking turns.
+    fn follow_lyrics_length(&mut self) {
+        if self.lyrics_length_followed
+            || !(self.show_lyrics_panel || self.lyrics_fullscreen.is_some())
+        {
+            return;
+        }
+        let Some(asked) = self.lyrics_query.as_ref().map(|query| query.duration_ms) else {
+            return;
+        };
+        let Some(now) = self.now_playing() else {
+            return;
+        };
+        if asked == 0
+            || now.duration_ms == 0
+            || asked.abs_diff(now.duration_ms) <= crate::player::LYRICS_LENGTH_SLACK_MS
+            || self.lyrics_uri.as_deref() != Some(now.uri.as_str())
+        {
+            return;
+        }
+        self.lyrics_length_followed = true;
+        for source in crate::lyrics_plus::Source::ALL {
+            // A file goes by the URI alone.
+            if source != crate::lyrics_plus::Source::Local {
+                self.lyrics_answers.forget(source);
+            }
+        }
+        self.lyrics_unreachable.clear();
+        self.refresh_lyrics();
+    }
+
     /// Chooses the song's lyrics again, for a view that is open. What the
     /// sources have said so far still holds.
     fn refresh_lyrics(&mut self) {
@@ -5582,6 +5619,7 @@ impl App {
         if !same {
             self.lyrics_retries = 0;
             self.lyrics_retry_at = None;
+            self.lyrics_length_followed = false;
             let told_apart = !query.title.is_empty() && query.duration_ms > 0;
             if told_apart && self.lyrics_query.as_ref() == Some(&query) {
                 // The same recording under another URI, as when it moves to
@@ -5933,6 +5971,7 @@ impl App {
             self.eviction_owed = true;
         }
         self.sync_skin(ctx);
+        self.follow_lyrics_length();
         self.retry_lyrics_when_due(Instant::now());
         if let Some(at) = self.lyrics_retry_at {
             ctx.request_repaint_after(at.saturating_duration_since(Instant::now()));
@@ -22621,6 +22660,37 @@ mod tests {
             assert!(matches!(app.lyrics, Loadable::Loading), "{uri}");
             app.lyrics_answers = lines_from_two_sources();
         }
+        app.backend.shutdown();
+    }
+
+    /// "Jenny" as it was reported: 3:35 in the catalogue, and a release of
+    /// 3:31 is what Spotify plays under the same URI.
+    #[test]
+    fn a_song_that_plays_another_release_is_asked_about_once_more() {
+        use crate::lyrics_plus::Source;
+        let mut app = app_with_lyrics("spotify:track:a");
+        app.show_lyrics_panel = true;
+        app.local.track.as_mut().unwrap().duration_ms = 215_280;
+        app.request_lyrics();
+        app.lyrics_answers = lines_from_two_sources();
+        app.lyrics_answers.hear(Source::Local, None);
+        let before = app.lyrics_request;
+        app.follow_lyrics_length();
+        assert_eq!(app.lyrics_request, before, "it plays as it was asked for");
+
+        app.local.track.as_mut().unwrap().duration_ms = 211_142;
+        app.follow_lyrics_length();
+        assert!(app.lyrics_request > before);
+        assert!(!app.lyrics_answers.heard(Source::Spotify));
+        assert!(!app.lyrics_answers.heard(Source::Lrclib));
+        assert!(app.lyrics_answers.heard(Source::Local));
+        let asked = app.lyrics_query.as_ref().map(|query| query.duration_ms);
+        assert_eq!(asked, Some(211_142));
+
+        let before = app.lyrics_request;
+        app.local.track.as_mut().unwrap().duration_ms = 215_280;
+        app.follow_lyrics_length();
+        assert_eq!(app.lyrics_request, before, "not back and forth");
         app.backend.shutdown();
     }
 
