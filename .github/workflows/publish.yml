@@ -1,0 +1,72 @@
+name: Publish
+
+# Puts a finished build on the releases page: the very packages that were
+# built and tried, not another build of the same code. Started by hand, from
+# the Actions tab.
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: "Build to publish, the number in its address (empty: the latest good one of main)"
+        type: string
+        required: false
+      check_only:
+        description: "Only check the packages, publish nothing"
+        type: boolean
+        default: false
+
+permissions:
+  actions: read
+  contents: write
+
+jobs:
+  publish:
+    name: Publish
+    runs-on: ubuntu-24.04
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Find the build
+        id: build
+        env:
+          RUN_ID: ${{ inputs.run_id }}
+        run: |
+          run=${RUN_ID:-$(gh run list --workflow build.yml --branch main --status success \
+            --limit 1 --json databaseId --jq '.[0].databaseId // empty')}
+          if [ -z "$run" ]; then
+            echo "::error::main has no finished build"
+            exit 1
+          fi
+          read -r sha conclusion < <(gh run view "$run" --json headSha,conclusion \
+            --jq '"\(.headSha) \(.conclusion)"')
+          if [ "$conclusion" != success ]; then
+            echo "::error::build $run has not succeeded"
+            exit 1
+          fi
+          echo "build $run of $sha"
+          echo "run=$run" >> "$GITHUB_OUTPUT"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ steps.build.outputs.sha }}
+      - name: Packages and checksums
+        env:
+          RUN_ID: ${{ steps.build.outputs.run }}
+        run: |
+          gh run download "$RUN_ID" --dir parts
+          mkdir dist
+          mv parts/*/* dist/
+          test -s dist/spotifast-lyrics-plus-x86_64-unknown-linux-gnu.tar.gz
+          test -s dist/spotifast-lyrics-plus-x86_64-pc-windows-msvc.zip
+          (cd dist && sha256sum -- *) > checksums.txt
+          mv checksums.txt dist/
+          cat dist/checksums.txt
+      - name: Release
+        if: ${{ !inputs.check_only }}
+        env:
+          SHA: ${{ steps.build.outputs.sha }}
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1)
+          gh release create "v$version" dist/* --target "$SHA" \
+            --title "Spotifast Lyrics Plus $version" --notes-file RELEASE_NOTES.md
