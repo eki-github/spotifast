@@ -20,7 +20,7 @@
 | **Źródła tekstów** | Plik lokalny, Spotify, LRCLIB, lrc.red i Netease. W **Ustawieniach → Tekst** włączasz je, wyłączasz i ustawiasz kolejność. Netease jest domyślnie wyłączone. Dla granego utworu źródło zmienisz w **⋯ → Tekst z: …**: lista pokazuje, co każde z nich ma, a wybór zostaje zapamiętany. |
 | **Karaoke** | Każde słowo zapala się od razu, w chwili, gdy trzeba je zaśpiewać. Potrzebuje źródła z synchronizacją co słowo (głównie LRCLIB i lrc.red, rzadko Netease). |
 | **Tryby** | Auto wybiera karaoke, a gdy go nie ma, tekst zsynchronizowany, najpierw ze Spotify. Karaoke i zsynchronizowany pokazują tylko teksty z taką synchronizacją, a gdy utwór jej nie ma, zobaczysz o tym informację. Jest też zwykły tekst. Wybrany tryb zostaje dla kolejnych utworów. |
-| **Kontrola synchronizacji** | Teksty z innych serwisów są porównywane z czasami wersów ze Spotify. Stałe przesunięcie jest poprawiane, a gdy tekst się rozjeżdża, Auto zostaje przy Spotify. |
+| **Kontrola synchronizacji** | Teksty z innych serwisów są porównywane z czasami wersów ze Spotify. Stałe przesunięcie jest poprawiane, a gdy tekst się rozjeżdża, Auto zostaje przy Spotify. Jeśli Spotify gra inne wydanie utworu niż to z listy, tekst jest szukany dla tego, które gra. |
 | **Tłumaczenie** | Pod każdym wersem, gdy źródło je ma. Dziś ma je tylko Netease, po chińsku. |
 | **Zapis łaciński** | Koreański, japońska kana i chiński (pinyin). |
 | **Opóźnienie** | Wspólne dla wszystkich utworów i osobne dla utworu, dla każdego źródła inne. |
@@ -70,7 +70,7 @@ Rejestracja i odtwarzanie na komputerze wymagają Spotify Premium, tak jak w ory
 | **Lyrics sources** | Local file, Spotify, LRCLIB, lrc.red and Netease. Turn them on or off and order them in **Settings → Lyrics**. Netease is off by default. For the playing song, change the source in **⋯ → Lyrics from …**: the list shows what each of them has, and the choice is remembered. |
 | **Karaoke** | Each word lights up at once, right when it is sung. Needs a source that times words (mostly LRCLIB and lrc.red, rarely Netease). |
 | **Modes** | Auto prefers karaoke, then synced lyrics, Spotify's first. Karaoke and synced show only lyrics timed that way, and say so when a song has none. There is plain text too. The chosen mode stays for the next songs. |
-| **Timing check** | Lyrics from other services are held against the line times of Spotify's. A constant offset is corrected, and when they drift apart, Auto stays with Spotify. |
+| **Timing check** | Lyrics from other services are held against the line times of Spotify's. A constant offset is corrected, and when they drift apart, Auto stays with Spotify. When Spotify plays another release of a song than the one listed, lyrics are looked up for the one that plays. |
 | **Translation** | Under each line when the source has one. Today only Netease does, in Chinese. |
 | **Romanization** | Korean, Japanese kana and Chinese (pinyin). |
 | **Delay** | For all songs, and for one song, with each source on its own. |
