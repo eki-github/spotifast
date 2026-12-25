@@ -50,6 +50,19 @@ jobs:
       - uses: actions/checkout@v7
         with:
           ref: ${{ steps.build.outputs.sha }}
+      # GitHub may refuse a workflow a tag on a commit whose own workflows
+      # differ from main's. When only texts and workflows have changed since
+      # the build, main as it is now holds the same code, so it gets the tag.
+      - name: Commit to tag
+        id: tag
+        run: |
+          git fetch --quiet --depth 1 origin main
+          if git diff --quiet HEAD FETCH_HEAD -- . \
+            ':(exclude).github' ':(exclude)docs' ':(exclude)*.md'; then
+            git checkout --quiet FETCH_HEAD
+          fi
+          echo "tagging $(git log -1 --format='%h %s')"
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
       - name: Packages and checksums
         env:
           RUN_ID: ${{ steps.build.outputs.run }}
@@ -65,7 +78,7 @@ jobs:
       - name: Release
         if: ${{ !inputs.check_only }}
         env:
-          SHA: ${{ steps.build.outputs.sha }}
+          SHA: ${{ steps.tag.outputs.sha }}
         run: |
           version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1)
           gh release create "v$version" dist/* --target "$SHA" \
