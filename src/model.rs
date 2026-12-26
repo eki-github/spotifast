@@ -1614,6 +1614,8 @@ pub enum Action {
         sort: crate::settings::LibrarySort,
     },
     SetLibraryGrid(bool),
+    /// Shrink the library sidebar to a strip of covers, or open it again.
+    SetSidebarCollapsed(bool),
     ToggleLibraryFolder(String),
     ArrangeLibrary {
         pinned: Vec<String>,

@@ -113,6 +113,14 @@ msgstr "搜索音乐库"
 msgid "Library"
 msgstr "音乐库"
 
+#: src/ui/sidebar.rs
+msgid "Collapse Your Library"
+msgstr "收起音乐库"
+
+#: src/ui/sidebar.rs
+msgid "Expand Your Library"
+msgstr "展开音乐库"
+
 #: src/ui/sidebar.rs:1190 src/app.rs:11312 src/model.rs:922
 #: src/ui/search.rs:683
 msgid "Playlists"

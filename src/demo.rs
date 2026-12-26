@@ -1451,6 +1451,7 @@ pub fn apply_flags(app: &mut App, page: Option<&str>, show: Option<&str>) {
                     380.0
                 };
             }
+            "library-collapsed" => app.settings.sidebar_collapsed = true,
             "library-by-you" => app.settings.library_by_you = true,
             "library-by-you-empty" => {
                 app.settings.library_by_you = true;
@@ -4234,6 +4235,97 @@ mod tests {
         );
         assert!(!app.settings.sidebar_grid);
         app.backend.shutdown();
+    }
+
+    /// The Library icon shrinks the sidebar to a strip of covers and opens
+    /// it again at the width it had, whichever layout it was in.
+    #[test]
+    fn collapsing_the_library_keeps_its_width_and_layout() {
+        use egui::accesskit::{Action as AccessibleAction, Role};
+        for grid in [false, true] {
+            let (ctx, mut app) = accessible_app(&format!("library-collapse-{grid}"));
+            app.settings.sidebar_grid = grid;
+            app.settings.sidebar_width = 320.0;
+            app.settings.art_expanded = true;
+            app.library.filter = "no such playlist".into();
+            let width = |ctx: &egui::Context, id: &str| {
+                egui::containers::panel::PanelState::load(ctx, crate::ui::root_panel_id(id))
+                    .unwrap()
+                    .size()
+                    .x
+            };
+            accessible_frame(&ctx, &mut app, vec![]);
+            let tree = accessible_frame(&ctx, &mut app, vec![]);
+            assert_eq!(width(&ctx, "sidebar"), 320.0);
+            let collapse = accessible_node(&tree, "Collapse Your Library", Role::Button);
+            accessible_frame(
+                &ctx,
+                &mut app,
+                vec![accessible_action(collapse, AccessibleAction::Click, None)],
+            );
+            assert!(app.settings.sidebar_collapsed);
+
+            accessible_frame(&ctx, &mut app, vec![]);
+            let tree = accessible_frame(&ctx, &mut app, vec![]);
+            assert_eq!(width(&ctx, "sidebar-collapsed"), 72.0);
+            // The hidden search hides nothing, and covers keep their names.
+            accessible_node(&tree, "Sunday morning", Role::Button);
+            accessible_node(&tree, "Home", Role::Button);
+            let expand = accessible_node(&tree, "Expand Your Library", Role::Button);
+            accessible_frame(
+                &ctx,
+                &mut app,
+                vec![accessible_action(expand, AccessibleAction::Click, None)],
+            );
+            assert!(!app.settings.sidebar_collapsed);
+
+            accessible_frame(&ctx, &mut app, vec![]);
+            accessible_frame(&ctx, &mut app, vec![]);
+            assert_eq!(width(&ctx, "sidebar"), 320.0);
+            assert_eq!(app.settings.sidebar_width, 320.0);
+            assert_eq!(app.settings.sidebar_grid, grid);
+            app.backend.shutdown();
+        }
+    }
+
+    /// A cover in the collapsed sidebar opens its page on a click, and plays
+    /// only on a double click, even over the grid layout.
+    #[test]
+    fn collapsed_library_covers_open_on_click_and_play_on_double_click() {
+        use egui::accesskit::Role;
+        for grid in [false, true] {
+            let (ctx, mut app) = accessible_app(&format!("library-collapsed-click-{grid}"));
+            app.settings.sidebar_collapsed = true;
+            app.settings.sidebar_grid = grid;
+            accessible_frame(&ctx, &mut app, vec![]);
+            let tree = accessible_frame(&ctx, &mut app, vec![]);
+            let node = accessible_node(&tree, "Sunday morning", Role::Button);
+            let bounds = tree
+                .nodes
+                .iter()
+                .find(|(id, _)| *id == node)
+                .and_then(|(_, node)| node.bounds())
+                .unwrap();
+            let cover = egui::pos2(
+                ((bounds.x0 + bounds.x1) / 2.0) as f32,
+                ((bounds.y0 + bounds.y1) / 2.0) as f32,
+            );
+            let view = crate::ui::sidebar::show;
+            view_frame(&ctx, &mut app, vec![], view);
+            view_frame(&ctx, &mut app, vec![], view);
+            app.actions.clear();
+            let [first, second] = double_click(cover);
+            view_frame(&ctx, &mut app, first, view);
+            assert!(played_contexts(&app).is_empty());
+            assert!(
+                app.actions.iter().any(
+                    |action| matches!(action, Action::Open(Page::Playlist(id)) if id == "pl2")
+                )
+            );
+            view_frame(&ctx, &mut app, second, view);
+            assert_eq!(played_contexts(&app), ["spotify:playlist:pl2"]);
+            app.backend.shutdown();
+        }
     }
 
     #[test]

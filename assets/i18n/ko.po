@@ -113,6 +113,14 @@ msgstr "내 라이브러리 검색"
 msgid "Library"
 msgstr "라이브러리"
 
+#: src/ui/sidebar.rs
+msgid "Collapse Your Library"
+msgstr "라이브러리 접기"
+
+#: src/ui/sidebar.rs
+msgid "Expand Your Library"
+msgstr "라이브러리 펼치기"
+
 #: src/ui/sidebar.rs:1190 src/app.rs:11312 src/model.rs:922
 #: src/ui/search.rs:683
 msgid "Playlists"

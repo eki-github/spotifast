@@ -269,7 +269,8 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         app.show_lyrics_panel,
         width,
     );
-    if !app.settings.sidebar_visible {
+    // The collapsed sidebar is narrower than a set of left-hand controls.
+    if !app.settings.sidebar_visible || app.settings.sidebar_collapsed {
         window_controls.topbar_top = window_controls
             .topbar_top
             .max(super::linux_left_controls_inset(ui.ctx()));

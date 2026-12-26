@@ -13,6 +13,8 @@ use crate::theme::{self, Icon, Palette};
 
 const DEFAULT_ROW_HEIGHT: f32 = 60.0;
 const COMPACT_ROW_HEIGHT: f32 = 32.0;
+/// A cover in the collapsed sidebar, with the gap to the next one.
+const COLLAPSED_ROW_HEIGHT: f32 = 56.0;
 
 struct Entry {
     image: Option<String>,
@@ -309,7 +311,7 @@ fn finish_entry_interaction(
             app.actions.push(Action::Open(entry.page.clone()));
         }
     }
-    if !app.settings.sidebar_grid
+    if (!app.settings.sidebar_grid || app.settings.sidebar_collapsed)
         && response.double_clicked()
         && entry.folder.is_none()
         && !cover_took_click
@@ -558,14 +560,16 @@ fn permute<T>(entries: &mut [T], order: &[usize]) {
 }
 
 pub fn show(app: &mut App, ui: &mut egui::Ui) {
+    if app.settings.sidebar_collapsed {
+        collapsed(app, ui);
+        return;
+    }
     let palette = app.palette;
     let expanded_art = has_expanded_art(app);
     let floating_art = app.settings.sidebar_grid && expanded_art;
     // The traffic lights float over the top-left of the sidebar now, so the
     // first nav row has to start below them.
-    let top = 12
-        + theme::titlebar_inset(ui.ctx()) as i8
-        + super::linux_left_controls_inset(ui.ctx()) as i8;
+    let top = top_margin(ui.ctx());
     let beside = if app.show_queue_panel || app.show_lyrics_panel || app.show_friends_panel {
         theme::SIDE_PANEL_MIN_WIDTH
     } else {
@@ -609,6 +613,27 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         app.settings.sidebar_width = width;
         app.actions.push(Action::SettingsChanged);
     }
+}
+
+/// The space above the first navigation row, clear of the window's buttons.
+fn top_margin(ctx: &egui::Context) -> i8 {
+    12 + theme::titlebar_inset(ctx) as i8 + super::linux_left_controls_inset(ctx) as i8
+}
+
+/// The sidebar as a strip of covers. It is a panel of its own, so the open
+/// sidebar keeps the width the person dragged it to.
+fn collapsed(app: &mut App, ui: &mut egui::Ui) {
+    egui::Panel::left("sidebar-collapsed")
+        .resizable(false)
+        .exact_size(super::SIDEBAR_COLLAPSED_WIDTH)
+        .show_separator_line(false)
+        .frame(Frame::new().fill(app.palette.panel).inner_margin(Margin {
+            left: 6,
+            right: 6,
+            top: top_margin(ui.ctx()),
+            bottom: 8,
+        }))
+        .show(ui, |ui| contents(app, ui, None));
 }
 
 fn expanded_art_rect(ui: &egui::Ui) -> Rect {
@@ -1049,57 +1074,159 @@ fn nav_row(
     response
 }
 
-/// Draw Library navigation, shelf controls, search, and the visible rows.
-/// Playlist ownership and text filters are applied before ordering and pin placement.
-fn contents(app: &mut App, ui: &mut egui::Ui, grid_art: Option<Rect>) {
-    let palette = app.palette;
-    let page = app.page().clone();
-    let locale = app.locale;
-    ui.add_space(4.0);
-    if nav_row(
-        ui,
-        &palette,
-        Icon::House,
-        &gettext(locale, "Home"),
-        page == Page::Home,
-    )
-    .clicked()
-    {
-        app.actions.push(Action::Open(Page::Home));
+/// A navigation icon of the collapsed sidebar, named by its tooltip.
+fn collapsed_nav_button(
+    ui: &mut egui::Ui,
+    palette: &Palette,
+    icon: Icon,
+    label: &str,
+    active: bool,
+) -> egui::Response {
+    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::click());
+    if ui.is_rect_visible(rect) {
+        let color = if active || response.hovered() {
+            palette.text
+        } else {
+            palette.secondary
+        };
+        theme::paint_icon(ui, icon, rect, 22.0, color);
     }
-    if nav_row(
-        ui,
-        &palette,
-        Icon::Search,
-        &gettext(locale, "Search"),
-        page == Page::Search,
-    )
-    .clicked()
-    {
-        app.actions.push(Action::FocusSearch);
-    }
-    ui.add_space(10.0);
-    ui.painter().hline(
-        ui.max_rect().x_range().shrink(4.0),
-        ui.cursor().top(),
-        egui::Stroke::new(1.0, palette.outline),
-    );
-    ui.add_space(10.0);
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), active, label)
+    });
+    theme::focus_ring(ui, &response);
+    tooltip_beside(&response, |ui| {
+        ui.label(label);
+    });
+    response
+}
 
+/// A tooltip to the right of the collapsed sidebar, so that it does not
+/// cover the entries below.
+fn tooltip_beside(response: &egui::Response, content: impl FnOnce(&mut egui::Ui)) {
+    let mut tooltip = egui::Tooltip::for_enabled(response);
+    tooltip.popup = tooltip.popup.align(egui::RectAlign::RIGHT);
+    tooltip.show(content);
+}
+
+/// A small round mark over the corner of a cover in the collapsed sidebar.
+fn collapsed_badge(
+    ui: &egui::Ui,
+    palette: &Palette,
+    center: egui::Pos2,
+    icon: Icon,
+    color: egui::Color32,
+) {
+    ui.painter().circle_filled(center, 9.0, palette.panel);
+    icon.image(color, 11.0)
+        .paint_at(ui, Rect::from_center_size(center, Vec2::splat(11.0)));
+}
+
+/// An entry of the collapsed sidebar: its cover, or a folder's icon, marked
+/// when it plays or is pinned. The whole cover opens the page, as a play
+/// button over it would leave nowhere else to click.
+fn collapsed_entry(
+    app: &App,
+    ui: &mut egui::Ui,
+    entry: &Entry,
+    rect: Rect,
+    playing: bool,
+    pinned: bool,
+) {
+    let palette = app.palette;
+    let cover_rect = Rect::from_center_size(rect.center(), Vec2::splat(ROW_ART));
+    let bottom_right = cover_rect.right_bottom() - Vec2::splat(7.0);
+    if let Some((_, rolled_up, _)) = &entry.folder {
+        ui.painter()
+            .rect_filled(cover_rect, CornerRadius::same(6), palette.surface);
+        theme::paint_icon(ui, Icon::Library, cover_rect, 20.0, palette.secondary);
+        let chevron = if *rolled_up {
+            Icon::ChevronRight
+        } else {
+            Icon::ChevronDown
+        };
+        collapsed_badge(ui, &palette, bottom_right, chevron, palette.text);
+        return;
+    }
+    if entry.liked {
+        liked_cover(ui, cover_rect, 6.0);
+    } else {
+        super::widgets::paint_cover(
+            ui,
+            &palette,
+            entry.image.as_deref(),
+            cover_rect,
+            if entry.round { ROW_ART / 2.0 } else { 6.0 },
+            if entry.round { Icon::User } else { Icon::Music },
+            Some(app.backend.art()),
+        );
+    }
+    if pinned {
+        collapsed_badge(
+            ui,
+            &palette,
+            cover_rect.left_top() + Vec2::splat(7.0),
+            Icon::Pin,
+            palette.text,
+        );
+    }
+    if playing {
+        collapsed_badge(ui, &palette, bottom_right, Icon::Volume2, palette.accent);
+    }
+}
+
+/// The collapsed sidebar's Library controls. The shelf and its order stay as
+/// the open sidebar left them.
+fn collapsed_header(app: &mut App, ui: &mut egui::Ui) {
+    let palette = app.palette;
+    let expand = gettext(app.locale, "Expand Your Library");
+    if collapsed_nav_button(ui, &palette, Icon::Library, &expand, false).clicked() {
+        app.actions.push(Action::SetSidebarCollapsed(false));
+    }
+    let create = gettext(app.locale, "Create a playlist");
+    if collapsed_nav_button(ui, &palette, Icon::Plus, &create, false).clicked() {
+        create_playlist(app);
+    }
+    ui.add_space(6.0);
+}
+
+fn create_playlist(app: &mut App) {
+    app.actions.push(Action::ShowDialog(Dialog::CreatePlaylist {
+        name: String::new(),
+        public: false,
+        add_uris: Vec::new(),
+    }));
+}
+
+/// The open sidebar's Library heading, shelves, order, and search. Returns
+/// the shelf chosen in it.
+fn header(app: &mut App, ui: &mut egui::Ui, mut filter: Filter) -> Filter {
+    let palette = app.palette;
+    let locale = app.locale;
     let filter_id = egui::Id::unique("sidebar-filter");
-    let mut filter = ui
-        .data(|data| data.get_temp::<Filter>(filter_id))
-        .unwrap_or_default();
     let show_search_id = egui::Id::unique("sidebar-show-search");
     let mut show_search = ui
         .data(|data| data.get_temp::<bool>(show_search_id))
         .unwrap_or(false);
 
     let mut focus_search = false;
+    let collapse_id = egui::Id::unique("sidebar-collapse");
+    let mut collapse_rect = Rect::NOTHING;
 
     ui.horizontal(|ui| {
         ui.add_space(6.0);
-        theme::icon(ui, Icon::Library, 22.0, palette.secondary);
+        // The icon and the heading are one button, as in Spotify's own app;
+        // it is laid out first and takes its clicks once the heading is in.
+        let hovered = ui
+            .ctx()
+            .read_response(collapse_id)
+            .is_some_and(|response| response.hovered());
+        let color = if hovered {
+            palette.text
+        } else {
+            palette.secondary
+        };
+        collapse_rect = theme::icon(ui, Icon::Library, 22.0, color).rect;
         ui.add_space(2.0);
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             ui.spacing_mut().item_spacing.x = 2.0;
@@ -1139,11 +1266,7 @@ fn contents(app: &mut App, ui: &mut egui::Ui, grid_art: Option<Rect>) {
             )
             .clicked()
             {
-                app.actions.push(Action::ShowDialog(Dialog::CreatePlaylist {
-                    name: String::new(),
-                    public: false,
-                    add_uris: Vec::new(),
-                }));
+                create_playlist(app);
             }
             if theme::icon_button(
                 ui,
@@ -1177,11 +1300,23 @@ fn contents(app: &mut App, ui: &mut egui::Ui, grid_art: Option<Rect>) {
                         <= room
                 });
                 if let Some(size) = fits {
-                    theme::text(ui, heading, theme::bold(size), palette.text);
+                    let heading = theme::text(ui, heading, theme::bold(size), palette.text);
+                    collapse_rect = collapse_rect.union(heading.rect);
                 }
             });
         });
     });
+    let collapse_label = gettext(locale, "Collapse Your Library");
+    let collapse = ui
+        .interact(collapse_rect.expand(4.0), collapse_id, Sense::click())
+        .on_hover_text(&*collapse_label);
+    collapse.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), &*collapse_label)
+    });
+    theme::focus_ring(ui, &collapse);
+    if collapse.clicked() {
+        app.actions.push(Action::SetSidebarCollapsed(true));
+    }
     ui.add_space(6.0);
 
     ui.horizontal_wrapped(|ui| {
@@ -1234,6 +1369,62 @@ fn contents(app: &mut App, ui: &mut egui::Ui, grid_art: Option<Rect>) {
         }
     }
     ui.add_space(6.0);
+    filter
+}
+
+/// Draw Library navigation, shelf controls, search, and the visible rows.
+/// Playlist ownership and text filters are applied before ordering and pin placement.
+fn contents(app: &mut App, ui: &mut egui::Ui, grid_art: Option<Rect>) {
+    let palette = app.palette;
+    let page = app.page().clone();
+    let locale = app.locale;
+    let collapsed = app.settings.sidebar_collapsed;
+    let nav_row = if collapsed {
+        collapsed_nav_button
+    } else {
+        nav_row
+    };
+    ui.add_space(4.0);
+    if nav_row(
+        ui,
+        &palette,
+        Icon::House,
+        &gettext(locale, "Home"),
+        page == Page::Home,
+    )
+    .clicked()
+    {
+        app.actions.push(Action::Open(Page::Home));
+    }
+    if nav_row(
+        ui,
+        &palette,
+        Icon::Search,
+        &gettext(locale, "Search"),
+        page == Page::Search,
+    )
+    .clicked()
+    {
+        app.actions.push(Action::FocusSearch);
+    }
+    ui.add_space(10.0);
+    ui.painter().hline(
+        ui.max_rect().x_range().shrink(4.0),
+        ui.cursor().top(),
+        egui::Stroke::new(1.0, palette.outline),
+    );
+    ui.add_space(10.0);
+
+    let filter_id = egui::Id::unique("sidebar-filter");
+    let mut filter = ui
+        .data(|data| data.get_temp::<Filter>(filter_id))
+        .unwrap_or_default();
+    if collapsed {
+        collapsed_header(app, ui);
+    } else {
+        filter = header(app, ui, filter);
+    }
+    let sort = selected_sort(app, filter);
 
     // Make sure the selected shelf is loading.
     match filter {
@@ -1267,7 +1458,12 @@ fn contents(app: &mut App, ui: &mut egui::Ui, grid_art: Option<Rect>) {
         }
     }
 
-    let needle = app.library.filter.trim().to_lowercase();
+    // The collapsed sidebar shows no search field, so it hides no rows by it.
+    let needle = if collapsed {
+        String::new()
+    } else {
+        app.library.filter.trim().to_lowercase()
+    };
     let mut entries: Vec<Entry> = Vec::new();
     let art = EntryArt::of(app);
     let mut loading = false;
@@ -1411,13 +1607,23 @@ fn contents(app: &mut App, ui: &mut egui::Ui, grid_art: Option<Rect>) {
             {
                 super::widgets::scroll_during_drag(ui);
             }
-            if loading {
+            if loading && collapsed {
+                ui.vertical_centered(|ui| theme::spinner(ui, 18.0, palette.accent));
+            } else if loading {
                 super::widgets::loading_row(ui, &palette, app.locale);
             }
             if let Some(error) = &error {
-                super::widgets::error_row(ui, app, error, None);
+                if collapsed {
+                    let message = super::widgets::sanitize_error_message(error, app.locale);
+                    ui.vertical_centered(|ui| {
+                        theme::icon(ui, Icon::CircleAlert, 16.0, palette.danger)
+                            .on_hover_text(message);
+                    });
+                } else {
+                    super::widgets::error_row(ui, app, error, None);
+                }
             }
-            if entries.is_empty() && !loading && error.is_none() {
+            if entries.is_empty() && !loading && error.is_none() && !collapsed {
                 ui.add_space(12.0);
                 theme::subtle(
                     ui,
@@ -1429,7 +1635,7 @@ fn contents(app: &mut App, ui: &mut egui::Ui, grid_art: Option<Rect>) {
                     },
                 );
             }
-            if app.settings.sidebar_grid {
+            if app.settings.sidebar_grid && !collapsed {
                 library_grid(
                     app,
                     ui,
@@ -1446,8 +1652,10 @@ fn contents(app: &mut App, ui: &mut egui::Ui, grid_art: Option<Rect>) {
                 return;
             }
 
-            let compact = app.settings.sidebar_compact;
-            let row_height = if compact {
+            let compact = app.settings.sidebar_compact && !collapsed;
+            let row_height = if collapsed {
+                COLLAPSED_ROW_HEIGHT
+            } else if compact {
                 COMPACT_ROW_HEIGHT
             } else {
                 DEFAULT_ROW_HEIGHT
@@ -1474,9 +1682,7 @@ fn contents(app: &mut App, ui: &mut egui::Ui, grid_art: Option<Rect>) {
             let art = app.backend.art().clone();
             super::widgets::virtual_rows(ui, entries.len(), row_height, |ui, index| {
                 let entry = &entries[index];
-                if !app.settings.sidebar_compact
-                    && let Some(image) = &entry.image
-                {
+                if !compact && let Some(image) = &entry.image {
                     // Prepare the enlarged preview before this row is opened.
                     app.softened_covers.texture(ui.ctx(), &art, image);
                 }
@@ -1556,8 +1762,10 @@ fn contents(app: &mut App, ui: &mut egui::Ui, grid_art: Option<Rect>) {
                         palette.text
                     };
                     let indent = f32::from(entry.depth) * 14.0;
-                    if let Some((_, collapsed, _)) = &entry.folder {
-                        let chevron = if *collapsed {
+                    if collapsed {
+                        collapsed_entry(app, ui, entry, rect, playing, pinned);
+                    } else if let Some((_, rolled_up, _)) = &entry.folder {
+                        let chevron = if *rolled_up {
                             Icon::ChevronRight
                         } else {
                             Icon::ChevronDown
@@ -1679,7 +1887,9 @@ fn contents(app: &mut App, ui: &mut egui::Ui, grid_art: Option<Rect>) {
                             app, ui, entry, index, cover_rect, &response, current,
                         );
                     }
-                    if playing {
+                    if collapsed {
+                        // Its marks sit on the cover.
+                    } else if playing {
                         let icon_rect = Rect::from_center_size(
                             pos2(rect.right() - 16.0, rect.center().y),
                             Vec2::splat(16.0),
@@ -1714,6 +1924,16 @@ fn contents(app: &mut App, ui: &mut egui::Ui, grid_art: Option<Rect>) {
                     custom_order,
                     true,
                 );
+                if collapsed {
+                    tooltip_beside(&response, |ui| {
+                        ui.label(egui::RichText::new(&entry.name).font(theme::medium(13.5)));
+                        ui.label(
+                            egui::RichText::new(&entry.subtitle)
+                                .font(theme::regular(12.0))
+                                .color(palette.secondary),
+                        );
+                    });
+                }
             });
             if let Some(slot) = reorder_slot {
                 // A line in the gap the rows opened, so the eye lands

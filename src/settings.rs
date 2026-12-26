@@ -329,6 +329,9 @@ pub struct Settings {
     pub volume: u16,
     /// Whether the library sidebar is visible.
     pub sidebar_visible: bool,
+    /// Shrink the library sidebar to a narrow strip of covers. Its width,
+    /// layout, and docked art come back when it opens again.
+    pub sidebar_collapsed: bool,
     /// The playing album's art docked large at the sidebar's bottom.
     pub art_expanded: bool,
     /// Use compact single-line rows without cover art in the sidebar.
@@ -531,6 +534,7 @@ impl Default for Settings {
             visualizer_fps: crate::milkdrop::DEFAULT_FPS,
             volume: (u16::MAX as u32 * 70 / 100) as u16,
             sidebar_visible: true,
+            sidebar_collapsed: false,
             art_expanded: false,
             sidebar_compact: false,
             sidebar_grid: false,
@@ -1464,6 +1468,20 @@ mod tests {
         let json = serde_json::to_string(&settings).unwrap();
         let restored: Settings = serde_json::from_str(&json).unwrap();
         assert!(restored.sidebar_grid);
+    }
+
+    #[test]
+    fn collapsed_sidebar_round_trips_and_older_settings_keep_it_open() {
+        let old: Settings = serde_json::from_str("{}").unwrap();
+        assert!(!old.sidebar_collapsed);
+
+        let settings = Settings {
+            sidebar_collapsed: true,
+            ..Settings::default()
+        };
+        let json = serde_json::to_string(&settings).unwrap();
+        let restored: Settings = serde_json::from_str(&json).unwrap();
+        assert!(restored.sidebar_collapsed);
     }
 
     #[test]

@@ -140,8 +140,7 @@ pub(crate) fn modals(app: &mut App, ctx: &Context) {
 
 /// Prefer room for the panels and page without demanding a window wider
 /// than its monitor. Keep the base minimum on very small screens.
-fn main_min_width(page: f32, sidebar: bool, right_panel: bool, monitor: Option<f32>) -> f32 {
-    let sidebar = if sidebar { SIDEBAR_MIN_WIDTH } else { 0.0 };
+fn main_min_width(page: f32, sidebar: f32, right_panel: bool, monitor: Option<f32>) -> f32 {
     let right = if right_panel {
         theme::SIDE_PANEL_MIN_WIDTH
     } else {
@@ -158,6 +157,9 @@ fn main_min_width(page: f32, sidebar: bool, right_panel: bool, monitor: Option<f
 
 /// The sidebar's narrowest width.
 pub(crate) const SIDEBAR_MIN_WIDTH: f32 = 210.0;
+
+/// The width of the sidebar collapsed to a strip of covers.
+pub(crate) const SIDEBAR_COLLAPSED_WIDTH: f32 = 72.0;
 
 /// Raise the window's minimum width while the Queue or Lyrics panel is open,
 /// so even at its narrowest the page beside the panels keeps the room its
@@ -179,7 +181,14 @@ fn keep_room_for_panels(app: &App, ctx: &Context) {
         && app.soloist_view() == crate::app::SoloistView::App;
     let width = main_min_width(
         topbar::least_width(ctx),
-        panels && app.settings.sidebar_visible,
+        match (
+            panels && app.settings.sidebar_visible,
+            app.settings.sidebar_collapsed,
+        ) {
+            (false, _) => 0.0,
+            (true, true) => SIDEBAR_COLLAPSED_WIDTH,
+            (true, false) => SIDEBAR_MIN_WIDTH,
+        },
         panels && (app.show_queue_panel || app.show_lyrics_panel || app.show_friends_panel),
         ctx.input(|input| input.viewport().monitor_size.map(|size| size.x)),
     )
@@ -931,19 +940,28 @@ mod tests {
 
     #[test]
     fn panel_minimum_fits_a_portrait_monitor() {
-        let desired = main_min_width(600.0, true, true, None);
+        let desired = main_min_width(600.0, SIDEBAR_MIN_WIDTH, true, None);
         assert!(desired > 1080.0);
         for monitor in [1080.0, 864.0] {
-            let width = main_min_width(600.0, true, true, Some(monitor));
+            let width = main_min_width(600.0, SIDEBAR_MIN_WIDTH, true, Some(monitor));
             assert_eq!(width, desired.min(monitor - 16.0));
             assert!(width < monitor);
         }
-        assert_eq!(main_min_width(600.0, true, true, Some(2560.0)), desired);
+        assert_eq!(
+            main_min_width(600.0, SIDEBAR_MIN_WIDTH, true, Some(2560.0)),
+            desired
+        );
         for monitor in [0.0, f32::NAN, f32::INFINITY] {
-            assert_eq!(main_min_width(600.0, true, true, Some(monitor)), desired);
+            assert_eq!(
+                main_min_width(600.0, SIDEBAR_MIN_WIDTH, true, Some(monitor)),
+                desired
+            );
         }
-        assert_eq!(main_min_width(0.0, false, false, None), 760.0);
-        assert_eq!(main_min_width(600.0, true, true, Some(720.0)), 760.0);
+        assert_eq!(main_min_width(0.0, 0.0, false, None), 760.0);
+        assert_eq!(
+            main_min_width(600.0, SIDEBAR_MIN_WIDTH, true, Some(720.0)),
+            760.0
+        );
     }
 
     /// A page fades from its cover's colour while art tints the interface,

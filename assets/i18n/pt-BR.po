@@ -113,6 +113,14 @@ msgstr "Buscar na biblioteca"
 msgid "Library"
 msgstr "Biblioteca"
 
+#: src/ui/sidebar.rs
+msgid "Collapse Your Library"
+msgstr "Recolher sua biblioteca"
+
+#: src/ui/sidebar.rs
+msgid "Expand Your Library"
+msgstr "Expandir sua biblioteca"
+
 #: src/ui/sidebar.rs:1190 src/app.rs:11312 src/model.rs:922
 #: src/ui/search.rs:683
 msgid "Playlists"

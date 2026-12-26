@@ -116,6 +116,14 @@ msgstr ""
 msgid "Library"
 msgstr ""
 
+#: src/ui/sidebar.rs
+msgid "Collapse Your Library"
+msgstr ""
+
+#: src/ui/sidebar.rs
+msgid "Expand Your Library"
+msgstr ""
+
 #: src/ui/sidebar.rs:1190 src/app.rs:11312 src/model.rs:922
 #: src/ui/search.rs:683
 msgid "Playlists"

@@ -26,6 +26,7 @@
 | **Opóźnienie** | Wspólne dla wszystkich utworów i osobne dla utworu, dla każdego źródła inne. |
 | **Własne pliki** | Wczytaj `.lrc`, `.txt` albo Lyricsfile (`.yaml`) dla granego utworu. |
 | **Wygląd** | Rozmiar tekstu i wyrównanie, w panelu i na pełnym ekranie. |
+| **Wąska biblioteka** | Kliknięcie ikony biblioteki zwija panel boczny do paska z samymi okładkami, a drugie go rozwija. |
 
 Opcje dla granego utworu są pod przyciskiem **⋯** w nagłówku panelu z tekstem.
 
@@ -76,6 +77,7 @@ Rejestracja i odtwarzanie na komputerze wymagają Spotify Premium, tak jak w ory
 | **Delay** | For all songs, and for one song, with each source on its own. |
 | **Your own files** | Load an `.lrc`, `.txt` or Lyricsfile (`.yaml`) for the playing song. |
 | **Look** | Text size and alignment, in the panel and in full screen. |
+| **Narrow library** | Clicking the Library icon collapses the sidebar to a strip of covers, and clicking it again opens it. |
 
 The options for the playing song are under **⋯** in the header of the lyrics panel.
 
@@ -117,7 +119,7 @@ cargo build --release
 
 On Windows, install the Visual Studio C++ build tools. MilkDrop also needs CMake, LLVM and GLEW from vcpkg; leave it out with `cargo build --release --no-default-features --features soloist-native-audio`.
 
-The lyrics code is in [`src/lyrics_plus/`](src/lyrics_plus) and [`src/ui/lyrics_plus.rs`](src/ui/lyrics_plus.rs). Everything else is upstream's; its [documentation](https://spotifast.rocks) applies.
+The lyrics code is in [`src/lyrics_plus/`](src/lyrics_plus) and [`src/ui/lyrics_plus.rs`](src/ui/lyrics_plus.rs). The collapsed sidebar is in [`src/ui/sidebar.rs`](src/ui/sidebar.rs). Everything else is upstream's; its [documentation](https://spotifast.rocks) applies.
 
 ## Credits and license
 

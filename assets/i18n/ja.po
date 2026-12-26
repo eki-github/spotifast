@@ -113,6 +113,14 @@ msgstr "ライブラリを検索"
 msgid "Library"
 msgstr "ライブラリ"
 
+#: src/ui/sidebar.rs
+msgid "Collapse Your Library"
+msgstr "ライブラリを折りたたむ"
+
+#: src/ui/sidebar.rs
+msgid "Expand Your Library"
+msgstr "ライブラリを展開"
+
 #: src/ui/sidebar.rs:1190 src/app.rs:11312 src/model.rs:922
 #: src/ui/search.rs:683
 msgid "Playlists"
