@@ -38078,7 +38078,12 @@ mod tests {
         let mut app = App::new(
             &Waker::default(),
             dirs,
-            Settings::default(),
+            // A real check would show a notice when upstream has a newer
+            // release than this version, at a moment no test expects.
+            Settings {
+                check_for_updates: false,
+                ..Settings::default()
+            },
             AppOptions {
                 media_controls: false,
                 restore_sign_in: false,
