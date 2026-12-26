@@ -796,9 +796,10 @@ pub enum AutostartRequest {
 }
 
 /// Spotifast's registration to start at login. The hidden start passes
-/// `--start-hidden`, which the command line takes.
+/// `--start-hidden`, which the command line takes. Its entry is apart from an
+/// installed original's, and the setup program removes it by this name.
 pub fn autostart() -> fastframe_autostart::Autostart {
-    fastframe_autostart::Autostart::new("spotifast", "Spotifast")
+    fastframe_autostart::Autostart::new("spotifast-tweaks", crate::APP_NAME)
 }
 
 pub enum Command {

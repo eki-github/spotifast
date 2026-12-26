@@ -1,6 +1,6 @@
 name: Build
 
-# Checks, builds and packages Spotifast Lyrics Plus for Linux and Windows.
+# Checks, builds and packages Spotifast Tweaks for Linux and Windows.
 # Each run keeps its packages as artifacts; a `v*` tag publishes them.
 on:
   push:
@@ -100,7 +100,7 @@ jobs:
       # projectm-sys asks CMake for a Visual Studio generator that the runner
       # image may not have; Ninja in the MSVC environment always works.
       CMAKE_GENERATOR: Ninja
-      PACKAGE: spotifast-lyrics-plus-${{ matrix.target }}
+      PACKAGE: spotifast-tweaks-${{ matrix.target }}
     steps:
       - uses: actions/checkout@v7
       - name: GUI build dependencies
@@ -140,10 +140,27 @@ jobs:
             cp packaging/applications/spotifast.desktop packaging/icons/spotifast.svg "dist/$PACKAGE/"
             cd dist && tar czf "$PACKAGE.tar.gz" "$PACKAGE"
           fi
+      # The setup program, tried on this machine before it is kept.
+      - name: Setup program
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $iscc = (Get-Command iscc -ErrorAction SilentlyContinue).Source
+          if (-not $iscc) { $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" }
+          if (-not (Test-Path $iscc)) {
+            choco install innosetup --yes --no-progress
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          $version = (cargo metadata --no-deps --format-version 1 | ConvertFrom-Json).packages[0].version
+          & $iscc /Qp "/DVersion=$version" "/DBinary=$PWD\target\${{ matrix.target }}\release\spotifast.exe" "/DOutputDir=$PWD\dist" packaging\windows\spotifast-tweaks.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python packaging\windows\test-tweaks-setup.py "dist\$env:PACKAGE-setup.exe" $version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.target }}
           path: |
+            dist/*-setup.exe
             dist/*.zip
             dist/*.tar.gz
           if-no-files-found: error
@@ -172,4 +189,4 @@ jobs:
           fi
           (cd dist && sha256sum -- * > checksums.txt)
           gh release create "$GITHUB_REF_NAME" dist/* \
-            --title "Spotifast Lyrics Plus $version" --notes-file RELEASE_NOTES.md
+            --title "Spotifast Tweaks $version" --notes-file RELEASE_NOTES.md

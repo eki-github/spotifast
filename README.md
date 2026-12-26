@@ -2,69 +2,14 @@
   <img src="packaging/icons/spotifast.svg" width="76" alt="">
 </p>
 
-<h1 align="center">Spotifast Lyrics Plus</h1>
+<h1 align="center">Spotifast Tweaks</h1>
 
 <p align="center">
   An unofficial fork of <a href="https://github.com/crmne/spotifast">Spotifast</a>, the native Spotify client in Rust,<br>
   with the features of Spicetify's <a href="https://github.com/spicetify/cli/tree/main/CustomApps/lyrics-plus">lyrics-plus</a> built in. For Windows and Linux.
 </p>
 
-**[Polski](#polski)** · **[English](#english)**
-
-## Polski
-
-### Co dodaje ten fork
-
-| Funkcja | Jak działa |
-| --- | --- |
-| **Źródła tekstów** | Plik lokalny, Spotify, LRCLIB, lrc.red i Netease. W **Ustawieniach → Tekst** włączasz je, wyłączasz i ustawiasz kolejność. Netease jest domyślnie wyłączone. Dla granego utworu źródło zmienisz w **⋯ → Tekst z: …**: lista pokazuje, co każde z nich ma, a wybór zostaje zapamiętany. |
-| **Karaoke** | Każde słowo zapala się od razu, w chwili, gdy trzeba je zaśpiewać. Potrzebuje źródła z synchronizacją co słowo (głównie LRCLIB i lrc.red, rzadko Netease). |
-| **Tryby** | Auto wybiera karaoke, a gdy go nie ma, tekst zsynchronizowany, najpierw ze Spotify. Karaoke i zsynchronizowany pokazują tylko teksty z taką synchronizacją, a gdy utwór jej nie ma, zobaczysz o tym informację. Jest też zwykły tekst. Wybrany tryb zostaje dla kolejnych utworów. |
-| **Kontrola synchronizacji** | Teksty z innych serwisów są porównywane z czasami wersów ze Spotify. Stałe przesunięcie jest poprawiane, a gdy tekst się rozjeżdża, Auto zostaje przy Spotify. Jeśli Spotify gra inne wydanie utworu niż to z listy, tekst jest szukany dla tego, które gra. |
-| **Tłumaczenie** | Pod każdym wersem, gdy źródło je ma. Dziś ma je tylko Netease, po chińsku. |
-| **Zapis łaciński** | Koreański, japońska kana i chiński (pinyin). |
-| **Opóźnienie** | Wspólne dla wszystkich utworów i osobne dla utworu, dla każdego źródła inne. |
-| **Własne pliki** | Wczytaj `.lrc`, `.txt` albo Lyricsfile (`.yaml`) dla granego utworu. |
-| **Wygląd** | Rozmiar tekstu i wyrównanie, w panelu i na pełnym ekranie. |
-| **Wąska biblioteka** | Kliknięcie ikony biblioteki zwija panel boczny do paska z samymi okładkami, a drugie go rozwija. |
-
-Opcje dla granego utworu są pod przyciskiem **⋯** w nagłówku panelu z tekstem.
-
-### Czego nie ma
-
-- **Genius.** W samym lyrics-plus jest wyłączony na obecnych wersjach Spotify.
-- **Odczyt kanji i furigana.** Wymagają dużego słownika. Kanji zostają bez zmian, zapis łaciński dostaje tylko kana.
-- **Zamiana chińskiego uproszczonego i tradycyjnego**, wyszukiwarka w tekście, widok kompaktowy oraz własne kolory. Kolory pochodzą z motywu Spotifast.
-- **Dodatki Spicetify.** To nie jest silnik dodatków: funkcje lyrics-plus są napisane od nowa w Ruście, więc pliki JavaScript ze Spicetify tu nie działają.
-
-### Instalacja
-
-Pobierz paczkę z [wydań](https://github.com/eki-github/spotifast/releases).
-
-**Windows (x64):** rozpakuj `.zip` do dowolnego folderu z prawem zapisu i uruchom `spotifast.exe`. Zostaw obok plik `spotifast-portable.txt`: dzięki niemu ustawienia trafiają do tego samego folderu. Plik nie jest podpisany, więc SmartScreen może pokazać ostrzeżenie.
-
-**Linux (x64, glibc 2.39 lub nowsze, np. Ubuntu 24.04):**
-
-```bash
-tar xzf spotifast-lyrics-plus-x86_64-unknown-linux-gnu.tar.gz
-```
-
-```bash
-./spotifast-lyrics-plus-x86_64-unknown-linux-gnu/install-linux.sh
-```
-
-**Pierwsze uruchomienie:** Spotify wymaga jednorazowej rejestracji, tak samo jak w oryginale. Trwa około dwóch minut, a program pokazuje te kroki na ekranie logowania:
-
-1. Na [developer.spotify.com/dashboard](https://developer.spotify.com/dashboard) kliknij **Create app**. Nazwa może być dowolna.
-2. W **Redirect URIs** wpisz dokładnie `http://127.0.0.1:8989/login`.
-3. Zaznacz **Web API**, zaakceptuj warunki i zapisz.
-4. Wklej **Client ID** w programie i zaloguj się.
-
-Rejestracja i odtwarzanie na komputerze wymagają Spotify Premium, tak jak w oryginale. Ten fork nie aktualizuje się sam. **Sprawdź aktualizacje** otwiera stronę z wydaniami.
-
-## English
-
-### What this fork adds
+## What this fork adds
 
 | Feature | How it works |
 | --- | --- |
@@ -81,20 +26,22 @@ Rejestracja i odtwarzanie na komputerze wymagają Spotify Premium, tak jak w ory
 
 The options for the playing song are under **⋯** in the header of the lyrics panel.
 
-### What it leaves out
+## What it leaves out
 
 - **Genius.** lyrics-plus itself disables it on current Spotify versions.
 - **Readings for kanji, and furigana.** Both need a large dictionary. Kanji stay as they are; only kana are romanized.
 - **Simplified and Traditional Chinese conversion**, search in the lyrics, the compact view and custom colours. Colours come from Spotifast's theme.
 - **Spicetify extensions.** This is no extension engine: the features are written anew in Rust, so Spicetify's JavaScript does not run here.
 
-### Install
+## Install
 
 Download a package from the [releases](https://github.com/eki-github/spotifast/releases).
 
-**Windows (x64):** extract the `.zip` to a folder you can write to and run `spotifast.exe`. Keep `spotifast-portable.txt` beside it, so settings stay in that folder. The file is not signed, so SmartScreen may warn about it.
+**Windows (x64):** run `spotifast-tweaks-x86_64-pc-windows-msvc-setup.exe`. It needs no administrator rights, adds Spotifast Tweaks to the Start menu, and lists it under **Settings → Apps** for removal. It installs beside an original Spotifast: on the first start it copies the original's settings and sign-in into its own folder, and leaves the original as it is. To update, run the newer setup program.
 
-**Linux (x64, glibc 2.39 or newer, such as Ubuntu 24.04):** extract the `.tar.gz` and run `install-linux.sh` from it. It installs for your user only; `--uninstall` removes it.
+Without installing, extract the `.zip` to a folder you can write to and run `spotifast.exe`. Keep `spotifast-portable.txt` beside it, so settings stay in that folder. To move from the `.zip` to the setup program with your settings, choose that same folder in it. Neither file is signed, so SmartScreen may warn: choose **More info → Run anyway**.
+
+**Linux (x64, glibc 2.39 or newer, such as Ubuntu 24.04):** extract the `.tar.gz` and run `install-linux.sh` from it. It installs for your user only; `--uninstall` removes it. On Linux it shares its settings with an original Spotifast.
 
 **First start:** Spotify asks for a one-time registration, as in the original. It takes about two minutes, and the sign-in screen shows these steps:
 

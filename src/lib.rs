@@ -1,5 +1,9 @@
 //! Spotifast's internals, exposed so diagnostics and tests can reach them.
 
+/// The name this fork goes by where a person tells it from Spotifast: its
+/// window, tray item, sign-in card and startup entry.
+pub const APP_NAME: &str = "Spotifast Tweaks";
+
 pub mod account_cache;
 pub mod api;
 pub mod app;

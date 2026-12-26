@@ -70,8 +70,9 @@ jobs:
           gh run download "$RUN_ID" --dir parts
           mkdir dist
           mv parts/*/* dist/
-          test -s dist/spotifast-lyrics-plus-x86_64-unknown-linux-gnu.tar.gz
-          test -s dist/spotifast-lyrics-plus-x86_64-pc-windows-msvc.zip
+          test -s dist/spotifast-tweaks-x86_64-unknown-linux-gnu.tar.gz
+          test -s dist/spotifast-tweaks-x86_64-pc-windows-msvc.zip
+          test -s dist/spotifast-tweaks-x86_64-pc-windows-msvc-setup.exe
           (cd dist && sha256sum -- *) > checksums.txt
           mv checksums.txt dist/
           cat dist/checksums.txt
@@ -82,4 +83,4 @@ jobs:
         run: |
           version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1)
           gh release create "v$version" dist/* --target "$SHA" \
-            --title "Spotifast Lyrics Plus $version" --notes-file RELEASE_NOTES.md
+            --title "Spotifast Tweaks $version" --notes-file RELEASE_NOTES.md

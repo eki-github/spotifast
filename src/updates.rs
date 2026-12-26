@@ -34,7 +34,7 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// Whether this build looks for updates and installs them. The updater below
 /// knows only upstream's releases and signing key, so in this fork it would
-/// replace Lyrics Plus with a plain Spotifast. New versions of the fork are
+/// replace Spotifast Tweaks with a plain Spotifast. New versions of the fork are
 /// downloaded from [`RELEASES_URL`] by hand. Tests keep upstream's updater
 /// covered, so that merging upstream stays safe.
 pub const ENABLED: bool = cfg!(test);
