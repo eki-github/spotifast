@@ -11,7 +11,7 @@ First release of Spotifast Lyrics Plus, an unofficial fork of Spotifast, based o
 
 **Linux x64 (glibc 2.39 or newer):** extract the `.tar.gz` and run `install-linux.sh`.
 
-The first start needs a Client ID from Spotify, which takes about two minutes, and Spotify Premium. The [README](https://github.com/eki-github/spotifast-lyrics-plus#install) has the steps. This version has passed the automated tests on both systems, but nobody has tried it by hand on Windows yet.
+The first start needs a Client ID from Spotify, which takes about two minutes, and Spotify Premium. The [README](https://github.com/eki-github/spotifast#install) has the steps. This version has passed the automated tests on both systems, but nobody has tried it by hand on Windows yet.
 
 ## Po polsku
 
@@ -28,6 +28,6 @@ Pierwsze wydanie Spotifast Lyrics Plus, nieoficjalnego forka Spotifast, na bazie
 
 **Linux x64 (glibc 2.39 lub nowsze):** rozpakuj `.tar.gz` i uruchom `install-linux.sh`.
 
-Do pierwszego uruchomienia potrzebujesz Client ID od Spotify (około dwóch minut) i konta Premium. Kroki są w [README](https://github.com/eki-github/spotifast-lyrics-plus#instalacja). Ta wersja przeszła testy automatyczne na obu systemach, ale na Windows nikt jej jeszcze nie sprawdził ręcznie.
+Do pierwszego uruchomienia potrzebujesz Client ID od Spotify (około dwóch minut) i konta Premium. Kroki są w [README](https://github.com/eki-github/spotifast#instalacja). Ta wersja przeszła testy automatyczne na obu systemach, ale na Windows nikt jej jeszcze nie sprawdził ręcznie.
 
 Not affiliated with Spotify, Spotifast or Spicetify.

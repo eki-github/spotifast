@@ -39,7 +39,7 @@ Opcje dla granego utworu są pod przyciskiem **⋯** w nagłówku panelu z tekst
 
 ### Instalacja
 
-Pobierz paczkę z [wydań](https://github.com/eki-github/spotifast-lyrics-plus/releases).
+Pobierz paczkę z [wydań](https://github.com/eki-github/spotifast/releases).
 
 **Windows (x64):** rozpakuj `.zip` do dowolnego folderu z prawem zapisu i uruchom `spotifast.exe`. Zostaw obok plik `spotifast-portable.txt`: dzięki niemu ustawienia trafiają do tego samego folderu. Plik nie jest podpisany, więc SmartScreen może pokazać ostrzeżenie.
 
@@ -90,7 +90,7 @@ The options for the playing song are under **⋯** in the header of the lyrics p
 
 ### Install
 
-Download a package from the [releases](https://github.com/eki-github/spotifast-lyrics-plus/releases).
+Download a package from the [releases](https://github.com/eki-github/spotifast/releases).
 
 **Windows (x64):** extract the `.zip` to a folder you can write to and run `spotifast.exe`. Keep `spotifast-portable.txt` beside it, so settings stay in that folder. The file is not signed, so SmartScreen may warn about it.
 
@@ -123,6 +123,6 @@ The lyrics code is in [`src/lyrics_plus/`](src/lyrics_plus) and [`src/ui/lyrics_
 
 ## Credits and license
 
-Spotifast is by [Carmine Paolino](https://github.com/crmne) and contributors, under the [MIT license](LICENSE), which also covers this fork. The features follow lyrics-plus by the [Spicetify](https://github.com/spicetify/cli) team; none of its code is used. Please report problems with this fork [here](https://github.com/eki-github/spotifast-lyrics-plus/issues), not to Spotifast.
+Spotifast is by [Carmine Paolino](https://github.com/crmne) and contributors, under the [MIT license](LICENSE), which also covers this fork. The features follow lyrics-plus by the [Spicetify](https://github.com/spicetify/cli) team; none of its code is used. Please report problems with this fork [here](https://github.com/eki-github/spotifast/issues), not to Spotifast.
 
 Not affiliated with Spotify, Spotifast or Spicetify. Lyrics belong to their owners and come from the services named above; this repository contains none.
